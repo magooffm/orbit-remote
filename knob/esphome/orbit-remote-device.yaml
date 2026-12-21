@@ -32,11 +32,10 @@ api:
   encryption:
     key: !secret knob_api_key
 
-# updates over Wi-Fi, protected by the same key
+# updates over Wi-Fi, encrypted with the API key above (no key of its own); unencrypted uploads are refused
 ota:
   - platform: esphome
     encryption:
-      key: !secret knob_api_key
 
 packages:
   orbit_remote:
