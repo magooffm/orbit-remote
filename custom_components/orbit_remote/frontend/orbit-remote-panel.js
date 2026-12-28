@@ -768,18 +768,19 @@ const STYLE = `
 .main{display:grid;grid-template-columns:minmax(300px,440px) minmax(0,1fr);gap:20px;padding:16px 20px 20px;align-items:start;}
 @media (max-width:820px){.main{grid-template-columns:1fr;}}
 .sim{display:flex;flex-direction:column;align-items:center;gap:10px;position:sticky;top:12px;}
+@media (max-width:820px){.sim{position:static;}}
 .case{width:100%;max-width:440px;aspect-ratio:1;border-radius:50%;padding:14px;background:radial-gradient(circle at 35% 30%,#2a3139,#11161c 70%);box-shadow:0 12px 40px rgba(0,0,0,.5),inset 0 1px 1px rgba(255,255,255,.08);box-sizing:border-box;}
 #knob{width:100%;height:100%;display:block;border-radius:50%;outline:none;cursor:default;touch-action:none;user-select:none;}
 #knob:focus-visible{box-shadow:0 0 0 2px rgba(255,183,56,.35);}
 .help{color:var(--muted);font-size:12.5px;text-align:center;max-width:420px;}
-.live{display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none;font-size:13px;color:var(--muted);}
-.live input{position:absolute;opacity:0;width:0;height:0;}
-.live .sw{width:34px;height:20px;border-radius:999px;background:#2a3542;position:relative;flex:none;transition:background .15s;}
-.live .sw::after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:#8a97a6;transition:transform .15s,background .15s;}
-.live input:checked + .sw{background:rgba(255,182,56,.35);}
-.live input:checked + .sw::after{transform:translateX(14px);background:var(--accent);}
-.live input:focus-visible + .sw{box-shadow:0 0 0 2px var(--accent);}
-.live b{color:var(--text);font-weight:700;}
+.switch{position:relative;display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none;font-size:13px;color:var(--muted);}
+.switch input{position:absolute;opacity:0;width:0;height:0;}
+.switch .sw{width:34px;height:20px;border-radius:999px;background:#2a3542;position:relative;flex:none;transition:background .15s;}
+.switch .sw::after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:#8a97a6;transition:transform .15s,background .15s;}
+.switch input:checked + .sw{background:rgba(255,182,56,.35);}
+.switch input:checked + .sw::after{transform:translateX(14px);background:var(--accent);}
+.switch input:focus-visible + .sw{box-shadow:0 0 0 2px var(--accent);}
+.switch b{color:var(--text);font-weight:700;}
 .case.on{box-shadow:0 12px 40px rgba(0,0,0,.5),0 0 0 2px rgba(255,182,56,.55),0 0 28px rgba(255,182,56,.25),inset 0 1px 1px rgba(255,255,255,.08);}
 .help kbd{font:inherit;border:1px solid var(--line);border-radius:5px;padding:0 5px;}
 .side{display:flex;flex-direction:column;gap:14px;min-width:0;}
@@ -845,6 +846,7 @@ input[type=range]{width:100%;accent-color:var(--accent);}
 select{background:#0b1119;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font:inherit;font-size:13px;min-width:0;max-width:100%;}
 input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;justify-self:start;}
 .panel.off .set:not(.live){opacity:.45;}
+@media (max-width:560px){.set{grid-template-columns:minmax(0,1fr) auto;padding:8px 0;}.set>label:first-child,.set .hint{grid-column:1 / -1;}.set .hint{margin-top:0;}.set select{width:100%;min-width:0;}}
 .sc{display:grid;grid-template-columns:minmax(110px,1fr) repeat(3,118px);gap:8px;align-items:center;padding:6px 4px;border-top:1px solid var(--line);}
 .sc:first-of-type{border-top:none;}
 .sc .who{cursor:pointer;min-width:0;} .sc .who b{display:block;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -859,7 +861,7 @@ input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;justify-s
 const HTML = `<div class="page"><div class="top"><ha-menu-button id="menu"></ha-menu-button><h1>Orbit Remote</h1><span class="src" id="src"></span>
 <span class="knobst"><span class="status" id="status"></span><span id="knobst"></span><button id="sendnow" title="Ask the rooms script to send the layout to the knob now">Send now</button></span></div>
 <div class="main"><div class="sim"><div class="case"><svg id="knob" viewBox="0 0 360 360" tabindex="0" role="application" aria-label="The knob"></svg></div>
-<label class="live"><input type="checkbox" id="live"><span class="sw"></span><b>Live</b><span id="livehint">Off: turning only previews, nothing is switched</span></label>
+<label class="switch"><input type="checkbox" id="live"><span class="sw"></span><b>Live</b><span id="livehint">Off: turning only previews, nothing is switched</span></label>
 <div class="help">Turn: mouse wheel or <kbd>↑</kbd><kbd>↓</kbd> · Open: click a slice or <kbd>Enter</kbd> · Back: click the centre or <kbd>Esc</kbd> · Pages: drag sideways or <kbd>←</kbd><kbd>→</kbd></div></div>
 <div class="side">
 <div class="tabs" role="tablist"><button data-tab="layout" class="on" role="tab">Layout</button><button data-tab="settings" role="tab">Settings</button><button data-tab="scenes" role="tab">Scenes</button></div>
@@ -1083,7 +1085,7 @@ class OrbitRemotePanel extends HTMLElement {
           `<output>${isFinite(v) ? esc(spec.f(v)) : '–'}</output>${spec.hint ? `<div class="hint">${esc(spec.hint)}</div>` : ''}</div>`;
       }
       if (spec.g === 'Screen' && /sleep_after/.test(e) && k.stay != null)
-        o += `<div class="set live"><label>Never sleep</label><input type="checkbox" data-stay${k.stay ? ' checked' : ''}><span></span><div class="hint">For updates: while on, the knob only dims.${k.awake ? '' : ' The knob takes it when it next wakes.'}</div></div>`;
+        o += `<div class="set live"><label for="stay">Never sleep</label><label class="switch"><input type="checkbox" id="stay" data-stay${k.stay ? ' checked' : ''}><span class="sw"></span><span>${k.stay ? 'On' : 'Off'}</span></label><span></span><div class="hint">For updates: while on, the knob only dims.${k.awake ? '' : ' The knob takes it when it next wakes.'}</div></div>`;
     }
     if (k.found && k.fwLatest) {
       const v = x => String(x).split('.').map(n => parseInt(n, 10) || 0), a = v(k.fw || '0'), b = v(k.fwLatest);
