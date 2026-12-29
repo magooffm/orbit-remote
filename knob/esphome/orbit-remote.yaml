@@ -216,13 +216,21 @@ sensor:
     name: Battery voltage
     pin: GPIO1
     attenuation: 12db
-    update_interval: 60s
+    update_interval: 1s
     accuracy_decimals: 2
     filters:
       - multiply: 2.0
+      # single readings dip by up to 0.3 V but never jump up, so an average reads low: take one near the top.
+      # The first after 5 s, as the knob is often awake only briefly, then once a minute.
+      - quantile:
+          quantile: 0.9
+          window_size: 30
+          send_every: 60
+          send_first_at: 5
     on_value:
       - component.update: battery_level
-  # a single-cell LiPo's charge from its voltage (resting, roughly; on USB it reads full)
+  # a single-cell LiPo's charge from its voltage while the knob runs on it, about 0.05 V below a resting one:
+  # a full battery shows about 4.13 V soon after unplugging. An estimate; while charging it reads high.
   - platform: template
     id: battery_level
     name: Battery
@@ -231,12 +239,12 @@ sensor:
     accuracy_decimals: 0
     update_interval: never
     lambda: |-
-      static const float v[] = {3.30, 3.50, 3.60, 3.70, 3.80, 3.90, 4.00, 4.10, 4.20};
-      static const float p[] = {0, 5, 15, 30, 50, 65, 80, 90, 100};
+      static const float v[] = {3.30, 3.55, 3.65, 3.70, 3.75, 3.80, 3.85, 3.90, 3.95, 4.00, 4.05, 4.13};
+      static const float p[] = {0, 4, 10, 22, 35, 50, 62, 69, 76, 82, 87, 100};
       float x = id(battery_voltage).state;
       if (std::isnan(x)) return NAN;
       if (x <= v[0]) return 0;
-      for (int i = 1; i < 9; i++)
+      for (int i = 1; i < 12; i++)
         if (x <= v[i]) return p[i - 1] + (p[i] - p[i - 1]) * (x - v[i - 1]) / (v[i] - v[i - 1]);
       return 100;
 
