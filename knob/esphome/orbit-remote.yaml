@@ -23,7 +23,7 @@ esphome:
   # because ESPHome allows only the one dot.
   project:
     name: Waveshare.ESP32-S3-Knob-Touch-LCD
-    version: "2.1.0"
+    version: "2.1.1"
   includes:
     - rooms_store.h
   on_boot:

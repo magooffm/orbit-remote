@@ -53,6 +53,13 @@ Ideas for Orbit Remote (Home Ring until 1.7.3), roughly in the order they build 
 - The firmware reports its version; Home Assistant shows a repair notice, and the editor a hint, while the knob runs older firmware than the integration came with.
 - The firmware needs ESPHome 2026.12 or newer and says so; it is built with the newest ESPHome and its beta on every change and every week.
 
+## Done in 2.1.1
+
+- The knob's battery percentage is steady: it measures every second and ignores the short dips, which made a full battery show anything from 60 to 100 %.
+- The editor's Never sleep switch is visible again.
+- On phones, the ring scrolls away with the page instead of staying over the lists, and the settings use the full width.
+- The device file encrypts updates over Wi-Fi with the API key, without a second key, and refuses unencrypted ones.
+
 ## Ideas
 
 ### Editor

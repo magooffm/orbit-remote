@@ -15,7 +15,7 @@ from homeassistant.helpers import issue_registry as ir
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.orbit_remote.const import CARD_URL, DOMAIN, SCENE_EVENT
+from custom_components.orbit_remote.const import CARD_URL, DOMAIN, FIRMWARE, SCENE_EVENT
 from custom_components.orbit_remote.rooms import build_rooms
 
 
@@ -273,10 +273,10 @@ async def test_firmware_notice(hass: HomeAssistant, entry) -> None:
     devs.async_update_device(dev.id, manufacturer="Waveshare", sw_version="2.0.9 (ESPHome 2026.12.1)")
     await hass.async_block_till_done()
     assert issues.async_get_issue(*issue).translation_placeholders["installed"] == "2.0.9"
-    devs.async_update_device(dev.id, sw_version="2.1.0 (ESPHome 2027.1.0)")
+    devs.async_update_device(dev.id, sw_version=f"{FIRMWARE} (ESPHome 2027.1.0)")
     await hass.async_block_till_done()
     assert issues.async_get_issue(*issue) is None
-    assert entry.runtime_data.state()["firmware"] == "2.1.0"
+    assert entry.runtime_data.state()["firmware"] == FIRMWARE
     # also checked when the knob asks for its rooms
     devs.async_update_device(dev.id, sw_version="1.0.0 (ESPHome 2026.12.1)")
     await hass.async_block_till_done()

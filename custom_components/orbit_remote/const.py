@@ -1,11 +1,11 @@
 """Constants for Orbit Remote."""
 
 DOMAIN = "orbit_remote"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 
 # the knob firmware this release comes with (the project version in knob/esphome/orbit-remote.yaml). Raised
 # only when the firmware changes: a knob with an older one gets a repair notice asking to install it again.
-FIRMWARE = "2.1.0"
+FIRMWARE = "2.1.1"
 ISSUE_FIRMWARE = "old_firmware_{}"
 
 # the knob's name as in its ESPHome action names: esphome.<node>_set_rooms
