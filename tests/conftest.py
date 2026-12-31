@@ -35,7 +35,7 @@ class FakeKnob:
     def __init__(self, hass: HomeAssistant, node: str = "orbit_remote") -> None:
         self.calls: list[tuple[str, dict]] = []
         self.awake = True
-        for action in ("set_rooms", "set_scenes", "clear_scene", "try_vibration", "set_stay_awake"):
+        for action in ("set_rooms", "set_scenes", "clear_scene", "try_vibration", "set_stay_awake", "set_lock"):
             hass.services.async_register("esphome", f"{node}_{action}", self._handler(action))
 
     def _handler(self, action: str):

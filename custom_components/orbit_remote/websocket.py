@@ -10,7 +10,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .const import DOMAIN, SIGNAL_UPDATED
+from .const import DOMAIN, LOCK_KINDS, SIGNAL_UPDATED
 
 
 @callback
@@ -20,6 +20,8 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_send)
     websocket_api.async_register_command(hass, ws_clear_scene)
     websocket_api.async_register_command(hass, ws_set_stay_awake)
+    websocket_api.async_register_command(hass, ws_set_lock)
+    websocket_api.async_register_command(hass, ws_check_code)
 
 
 def _remote(hass: HomeAssistant, entry_id: str | None):
@@ -107,3 +109,47 @@ async def ws_set_stay_awake(hass: HomeAssistant, connection: websocket_api.Activ
         _not_found(connection, msg)
         return
     connection.send_result(msg["id"], {"sent": await remote.async_set_stay_awake(msg["on"])})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/set_lock",
+        vol.Optional("entry_id"): str,
+        vol.Optional("on"): bool,
+        vol.Optional("kinds"): [vol.In(LOCK_KINDS)],
+        vol.Optional("code"): vol.Match(r"^[0-9]{3}\Z"),
+        vol.Optional("cooldown"): bool,
+        # from and to, "HH:MM"; none: all day
+        vol.Optional("hours"): vol.Any(
+            None, vol.All([vol.Match(r"^([01][0-9]|2[0-3]):[0-5][0-9]\Z")], vol.Length(min=2, max=2))
+        ),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_set_lock(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Change the child lock or the cooldown: only what is given."""
+    remote = _remote(hass, msg.get("entry_id"))
+    if remote is None:
+        _not_found(connection, msg)
+        return
+    change = {k: msg[k] for k in ("on", "kinds", "code", "cooldown", "hours") if k in msg}
+    if change.get("on") and not (change.get("code") or remote.lock["code"]):
+        connection.send_error(msg["id"], "no_code", "Set a code first")
+        return
+    connection.send_result(msg["id"], {"sent": await remote.async_set_lock(change)})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/check_code", vol.Optional("entry_id"): str, vol.Required("code"): str}
+)
+@websocket_api.require_admin
+@callback
+def ws_check_code(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """For the ring in the editor: whether this is the child lock's code, without giving it out."""
+    remote = _remote(hass, msg.get("entry_id"))
+    if remote is None:
+        _not_found(connection, msg)
+        return
+    code = remote.lock["code"]
+    connection.send_result(msg["id"], {"ok": bool(code) and msg["code"] == code})

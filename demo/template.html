@@ -12,13 +12,14 @@
 </head>
 <body>
 <main>
-  <header><h1>Orbit Remote: the knob's editor</h1><p>A made-up house running on fake data. The knob on the left works like the real one; the list on the right is what is on it.</p></header>
+  <header><h1>Orbit Remote: the knob's editor</h1><p>A made-up house running on fake data. The knob on the left works like the real one; the list on the right is what is on it. Heating, music and blinds are child-locked: the code is 123.</p></header>
   <orbit-remote-panel id="card"></orbit-remote-panel>
 </main>
 <script>/*INLINE:demo/demo-house.js*/</script>
 <script>/*INLINE:custom_components/orbit_remote/frontend/orbit-remote-panel.js*/</script>
 <script>
   const card = document.getElementById('card');
+  card.panel = { config: { ring_lock: true } };   // the ring asks for the child lock's code
   let hass;
   const push = h => { hass = h; card.hass = h; };
   push(OrbitDemo.makeHass(push));

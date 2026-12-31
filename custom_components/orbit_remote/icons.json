@@ -2,6 +2,9 @@
   "services": {
     "send_rooms": {
       "service": "mdi:knob"
+    },
+    "set_child_lock": {
+      "service": "mdi:lock"
     }
   }
 }

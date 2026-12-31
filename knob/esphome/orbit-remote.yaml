@@ -109,6 +109,12 @@ api:
       then:
         - lambda: id(stay_awake) = keep;
         - script.execute: idle_timer
+    # from the integration: the child lock and the cooldown, when they change and on each connection
+    - action: set_lock
+      variables:
+        lock: string
+      then:
+        - lambda: id(ring).set_lock(lock);
     - action: set_rooms
       variables:
         rooms: string
@@ -359,7 +365,18 @@ time:
     id: ha_time
 
 font:
-  - { id: f_small, file: "gfonts://Inter@500", size: 12, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
+  - id: f_small
+    file: "gfonts://Inter@500"
+    size: 12
+    bpp: 4
+    glyphsets: [GF_Latin_Core]
+    glyphs: ["‹→·°"]
+    extras:
+      # the padlock on what the child lock holds
+      - file:
+          type: web
+          url: https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf
+        glyphs: ["\U000F033E"]
   - { id: f_text,  file: "gfonts://Inter@500", size: 14, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
   - { id: f_name,  file: "gfonts://Inter@700", size: 17, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
   - { id: f_title, file: "gfonts://Inter@700", size: 20, bpp: 4, glyphsets: [GF_Latin_Core], glyphs: ["‹→·°"] }
@@ -443,6 +460,8 @@ script:
           id: back_light
           brightness: 15%
       - delay: !lambda return (uint32_t) (id(sleep_after).state * 1000);
+      # left alone: the child lock asks for its code again, also when Never sleep keeps the knob awake
+      - lambda: id(ring).relock();
       - if:
           condition:
             lambda: return id(stay_awake);

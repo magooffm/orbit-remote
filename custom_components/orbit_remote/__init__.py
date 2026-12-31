@@ -21,6 +21,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -34,6 +35,7 @@ from .const import (
     FIRMWARE,
     ISSUE_FIRMWARE,
     ACTION_CLEAR_SCENE,
+    ACTION_SET_LOCK,
     ACTION_SET_ROOMS,
     ACTION_SET_SCENES,
     ACTION_SET_STAY_AWAKE,
@@ -41,6 +43,8 @@ from .const import (
     CARD_URL,
     CONF_NODE,
     DOMAIN,
+    LOCK_DEFAULT,
+    LOCK_KINDS,
     PANEL_URL,
     SCENE_EVENT,
     SIGNAL_UPDATED,
@@ -73,6 +77,22 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     hass.services.async_register(
         DOMAIN, "send_rooms", send_rooms, schema=vol.Schema({vol.Optional("knob"): cv.string})
+    )
+
+    async def set_child_lock(call: ServiceCall) -> None:
+        # for automations: the integration has no entities, so an action switches the child lock
+        node = str(call.data.get("knob") or "").replace("-", "_")
+        for remote in _remotes(hass):
+            if not node or remote.node == node:
+                if call.data["on"] and not remote.lock["code"]:
+                    raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_code")
+                await remote.async_set_lock({"on": call.data["on"]})
+
+    hass.services.async_register(
+        DOMAIN,
+        "set_child_lock",
+        set_child_lock,
+        schema=vol.Schema({vol.Optional("knob"): cv.string, vol.Required("on"): cv.boolean}),
     )
 
     @callback
@@ -148,6 +168,8 @@ class OrbitRemote:
         self.pending_clear: list[str] = []
         # on: the knob only dims, it does not sleep (for updates over Wi-Fi)
         self.stay_awake = False
+        # the child lock and the cooldown; the code never leaves the integration, except to the knob
+        self.lock: dict[str, Any] = dict(LOCK_DEFAULT)
 
     async def async_load(self) -> None:
         data = await self._store.async_load()
@@ -160,6 +182,7 @@ class OrbitRemote:
         self.scenes = data.get("scenes") or {}
         self.pending_clear = data.get("pending_clear") or []
         self.stay_awake = bool(data.get("stay_awake"))
+        self.lock = {**LOCK_DEFAULT, **(data.get("lock") or {})}
 
     def _from_home_ring(self) -> dict[str, Any] | None:
         """The first time: take over the layout and the scenes' copy that Home Ring kept in template sensors."""
@@ -184,7 +207,7 @@ class OrbitRemote:
         return out or None
 
     def _data(self) -> dict[str, Any]:
-        return {"layout": self.layout, "scenes": self.scenes, "pending_clear": self.pending_clear, "stay_awake": self.stay_awake}
+        return {"layout": self.layout, "scenes": self.scenes, "pending_clear": self.pending_clear, "stay_awake": self.stay_awake, "lock": self.lock}
 
     async def async_flush(self) -> None:
         await self._store.async_save(self._data())
@@ -262,6 +285,7 @@ class OrbitRemote:
             "scenes": self.scenes,
             "pending_clear": self.pending_clear,
             "stay_awake": self.stay_awake,
+            "lock": {k: v for k, v in self.lock.items() if k != "code"} | {"has_code": bool(self.lock["code"])},
             "firmware": self.firmware(),
             "firmware_latest": FIRMWARE,
         }
@@ -289,6 +313,7 @@ class OrbitRemote:
         ok = await self._call(ACTION_SET_ROOMS, {"rooms": build_rooms(self.hass, self.layout)})
         if ok and scenes:
             await self._call(ACTION_SET_STAY_AWAKE, {"keep": self.stay_awake})
+            await self._call(ACTION_SET_LOCK, {"lock": self._lock_text()})
             # slots cleared while it slept first, so the scenes that follow do not bring them back
             for key in list(self.pending_clear):
                 await self._call(ACTION_CLEAR_SCENE, {"key": key})
@@ -300,6 +325,22 @@ class OrbitRemote:
         self.stay_awake = on
         self._save()
         return await self._call(ACTION_SET_STAY_AWAKE, {"keep": on})
+
+    # ---------- child lock ----------
+    def _lock_text(self) -> str:
+        """As the knob keeps it: v1|<on>|<kinds, a bit each>|<code>|<cooldown>[|<from>|<to>, minutes since midnight]."""
+        lock = self.lock
+        kinds = sum(LOCK_KINDS[k] for k in LOCK_KINDS if k in lock["kinds"])
+        text = f"v1|{int(lock['on'])}|{kinds}|{lock['code']}|{int(lock['cooldown'])}"
+        for at in lock["hours"] or ():
+            text += f"|{int(at[:2]) * 60 + int(at[3:])}"
+        return text
+
+    async def async_set_lock(self, change: dict[str, Any]) -> bool:
+        """Kept here, so it can be set while the knob sleeps; the knob keeps it in its flash."""
+        self.lock = {**self.lock, **change}
+        self._save()
+        return await self._call(ACTION_SET_LOCK, {"lock": self._lock_text()})
 
     # ---------- scenes ----------
     @callback

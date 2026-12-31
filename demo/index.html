@@ -12,7 +12,7 @@
 </head>
 <body>
 <main>
-  <header><h1>Orbit Remote: the knob's editor</h1><p>A made-up house running on fake data. The knob on the left works like the real one; the list on the right is what is on it.</p></header>
+  <header><h1>Orbit Remote: the knob's editor</h1><p>A made-up house running on fake data. The knob on the left works like the real one; the list on the right is what is on it. Heating, music and blinds are child-locked: the code is 123.</p></header>
   <orbit-remote-panel id="card"></orbit-remote-panel>
 </main>
 <script>/* A made-up house for the demo page: three floors, twelve rooms, about sixty things.
@@ -174,8 +174,9 @@
     slot('light.kids_room_night_light', 2, T0 - 86400 * 90, ['light.kids_room_night_light|1|15|2|0|280|70']),
   ]);
   // the Orbit Remote integration's copy of the knob, as its websocket gives it to the card
+  let code = '123';   // the child lock's made-up code
   const knob = { entry_id: 'demo', node: 'orbit_remote', title: 'Orbit Remote', device_id: 'dev_knob', layout: null,
-    scenes: knobScenes, pending_clear: [], stay_awake: false, firmware: '2.1.1', firmware_latest: '2.1.1' };
+    scenes: knobScenes, pending_clear: [], stay_awake: false, lock: { on: true, kinds: ['b', 's', 'h'], cooldown: true, hours: null, has_code: true }, firmware: '2.1.1', firmware_latest: '2.1.1' };
 
   const SCENES = {
     'scene.evening': { 'light.living_room_ceiling': ['on', 40], 'light.living_room_floor_lamp': ['on', 60], 'light.kitchen_downlights': ['off'], 'light.office_desk_lamp': ['off'] },
@@ -201,7 +202,7 @@
     hass = {
       states: Object.assign({}, states), entities, devices, areas, floors,
       user: { name: 'Demo', is_admin: true }, language: 'en',
-      services: { esphome: { orbit_remote_set_rooms: {}, orbit_remote_try_vibration: {}, orbit_remote_clear_scene: {}, orbit_remote_set_scenes: {} } },
+      services: { esphome: { orbit_remote_set_rooms: {}, orbit_remote_try_vibration: {}, orbit_remote_clear_scene: {}, orbit_remote_set_scenes: {}, orbit_remote_set_lock: {} } },
       connection: {
         subscribeMessage(cb, msg) {
           if (msg.type !== 'orbit_remote/subscribe') return Promise.reject(new Error('unknown command'));
@@ -218,6 +219,13 @@
         }
         if (msg.type === 'orbit_remote/send') return Promise.resolve({ sent: awake });
         if (msg.type === 'orbit_remote/set_stay_awake') { knob.stay_awake = msg.on; publish(); return Promise.resolve({ sent: awake }); }
+        if (msg.type === 'orbit_remote/set_lock') {
+          if (msg.on && !msg.code && !knob.lock.has_code) return Promise.reject(new Error('Set a code first'));
+          for (const p of ['on', 'kinds', 'cooldown', 'hours']) if (p in msg) knob.lock[p] = msg[p];
+          if (msg.code) { knob.lock.has_code = true; code = msg.code; }
+          publish(); return Promise.resolve({ sent: awake });
+        }
+        if (msg.type === 'orbit_remote/check_code') return Promise.resolve({ ok: msg.code === code });
         if (msg.type === 'orbit_remote/clear_scene') {
           knob.scenes[msg.key] = ''; if (!awake) knob.pending_clear.push(msg.key); publish();
           return Promise.resolve({ sent: awake });
@@ -317,6 +325,7 @@ const ICON = {
   restore: 'M12.98 3Q10.55 3 8.48 4.22Q6.42 5.44 5.2 7.5Q3.98 9.56 3.98 12H0.98L4.88 15.89L4.97 16.03L9 12H6Q6 10.08 6.94 8.48Q7.88 6.89 9.49 5.95Q11.11 5.02 12.98 5.02Q14.39 5.02 15.68 5.53Q16.97 6.05 17.95 7.03Q18.94 8.02 19.48 9.3Q20.02 10.59 20.02 12Q20.02 13.92 19.05 15.52Q18.09 17.11 16.5 18.05Q14.91 18.98 12.98 18.98Q11.58 18.98 10.31 18.45Q9.05 17.91 8.06 16.92L6.66 18.38Q7.88 19.59 9.52 20.3Q11.16 21 12.98 21Q15.42 21 17.51 19.78Q19.59 18.56 20.79 16.5Q21.98 14.44 21.98 12Q21.98 9.56 20.79 7.5Q19.59 5.44 17.51 4.22Q15.42 3 12.98 3Z',
   save: 'M15 9H5.02V5.02H15ZM12 18.98Q10.73 18.98 9.87 18.12Q9 17.25 9 16.01Q9 14.77 9.87 13.88Q10.73 12.98 12 12.98Q13.27 12.98 14.13 13.88Q15 14.77 15 16.01Q15 17.25 14.13 18.12Q13.27 18.98 12 18.98ZM17.02 3H5.02Q4.17 3 3.59 3.59Q3 4.17 3 5.02V18.98Q3 19.83 3.59 20.41Q4.17 21 5.02 21H18.98Q19.83 21 20.41 20.41Q21 19.83 21 18.98V6.98Z',
   pause: 'M14.02 18.98H18V5.02H14.02ZM6 18.98H9.98V5.02H6Z',
+  lock: 'M12 17A2 2 0 0 0 14 15 2 2 0 0 0 12 13 2 2 0 0 0 10 15 2 2 0 0 0 12 17M18 8A2 2 0 0 1 20 10V20A2 2 0 0 1 18 22H6A2 2 0 0 1 4 20V10A2 2 0 0 1 6 8H7V6A5 5 0 0 1 12 1 5 5 0 0 1 17 6V8H18M12 3A3 3 0 0 0 9 6V8H15V6A3 3 0 0 0 12 3Z',
   pointer: 'M6.98 9.98 12 15 17.02 9.98Z',
 };
 
@@ -328,7 +337,7 @@ const KIND_ICON = { l: 'light', b: 'blind', s: 'speaker', h: 'heat' };
 const FLOOR_HUES = [0x5B8DEF, 0xA77CF2, 0x2FB8A6, 0xE0A040, 0xD98AC0, 0x8A97A6];
 const DOMAIN_KIND = { light: 'l', cover: 'b', media_player: 's', climate: 'h' };
 const PAGE_NAME = { bri: 'BRIGHTNESS', ct: 'WARM / COOL', hue: 'COLOUR', pos: 'POSITION', tilt: 'TILT', vol: 'VOLUME',
-  temp: 'TARGET TEMPERATURE', scene: 'SCENES' };
+  temp: 'TEMPERATURE', scene: 'SCENES' };
 const FONT = 'Inter, -apple-system, "Segoe UI", Roboto, sans-serif';
 const F = { small: [500, 12], text: [500, 14], name: [700, 17], title: [700, 20], value: [700, 46], clock: [600, 40] };
 const GLIDE_TAU = 85, HOLD_MS = 3000;
@@ -524,7 +533,7 @@ function createKnob(root, opts) {
 
   const S = it => stateOf(hass, it);
   const roomItems = () => (M.rooms[K.room] || { items: [] }).items;
-  const slotCount = () => K.screen === 'home' ? M.rooms.length : K.group ? K.group.members.length : roomItems().length;
+  const slotCount = () => K.screen === 'pin' ? 10 : K.screen === 'home' ? M.rooms.length : K.group ? K.group.members.length : roomItems().length;
   const slotItem = slot => K.group ? K.group.members[slot] : roomItems()[slot];
   const lightsOn = r => r.items.filter(i => i.k === 'l' && S(i).on).length;
   const membersOn = g => g.members.filter(m => S(m).on).length;
@@ -578,9 +587,71 @@ function createKnob(root, opts) {
   }
   const range = (it, page) => { const x = S(it); return page === 'temp' ? [x.tmin, x.tmax] : page === 'ct' ? [x.ctMin, x.ctMax] : page === 'hue' ? [0, 360] : [0, 100]; };
 
+  /* ----- child lock and cooldown, as in the firmware; only when opts.lock is given ----- */
+  const BURST = 6, BURST_MS = 10000, COOL_MS = 15000, PIN_TRIES = 3, PIN_WAIT_MS = 30000;
+  const lk = { open: false, pin: '', bad: false, wrong: 0, until: 0, busy: false, from: 'home', sel: 0, switched: [], cool: 0 };
+  const left = t => Math.ceil((t - performance.now()) / 1000);
+  const waits = k => k === 'l' || k === 'b', knows = () => !!(opts.lock && opts.lock.on && lk.open);
+  // the lock's hours, by Home Assistant's clock as on the knob
+  function inHours() {
+    const hrs = opts.lock && opts.lock.hours; if (!hrs || hrs[0] === hrs[1]) return true;
+    const o = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, d = new Date(); let t;
+    try { t = d.toLocaleTimeString('en-GB', Object.assign({ timeZone: opts.tz }, o)); } catch (e) { t = d.toLocaleTimeString('en-GB', o); }
+    return hrs[0] < hrs[1] ? t >= hrs[0] && t < hrs[1] : t >= hrs[0] || t < hrs[1];
+  }
+  const locked = k => !!(opts.lock && opts.lock.on && !lk.open && inHours() && opts.lock.kinds.includes(k));
+  const cooling = k => !!(opts.lock && opts.lock.cooldown && !knows() && waits(k) && left(lk.cool) > 0);
+  let ticking = 0, relockT = 0;
+  function tick() {                                          // the seconds that run out
+    if (ticking) return;
+    ticking = setInterval(() => {
+      if (left(lk.cool) <= 0 && left(lk.until) <= 0) { clearInterval(ticking); ticking = 0; }
+      dirty = true; kick();
+    }, 250);
+  }
+  function allowed(k, cooldown = true) {
+    if (locked(k)) {
+      Object.assign(lk, { from: K.screen, sel: K.sel, pin: '', bad: false });
+      K.screen = 'pin'; K.sel = 0; K.animOff = 0; changed();
+      return false;
+    }
+    return !(cooldown && cooling(k));
+  }
+  function noteSwitch(k) {
+    if (!opts.lock || !opts.lock.cooldown || knows() || !waits(k)) return;
+    const now = performance.now();
+    lk.switched = lk.switched.concat(now).slice(-BURST);
+    if (lk.switched.length === BURST && now - lk.switched[0] <= BURST_MS) { lk.cool = now + COOL_MS; lk.switched = []; dirty = true; kick(); tick(); }
+  }
+  function closePin() {
+    if (K.screen !== 'pin') return;
+    K.screen = lk.from; K.sel = lk.sel; K.animOff = 0; lk.pin = '';
+    if (K.screen === 'adjust' && !openItem()) { K.screen = 'room'; K.sel = 0; }
+    changed();
+  }
+  function pinDigit(d) {
+    if (lk.busy || left(lk.until) > 0) return;
+    lk.bad = false; lk.pin += d; changed();
+    if (lk.pin.length < 3) return;
+    lk.busy = true;                                          // Home Assistant knows the code, not this page
+    Promise.resolve(opts.checkCode(lk.pin)).then(ok => {
+      if (K.screen !== 'pin') return;                        // gone back meanwhile
+      if (ok) { lk.open = true; lk.wrong = 0; closePin(); touched(); return; }
+      lk.pin = ''; lk.bad = true;
+      if (++lk.wrong >= PIN_TRIES) { lk.wrong = 0; lk.until = performance.now() + PIN_WAIT_MS; tick(); }
+      changed();
+    }).catch(e => { lk.pin = ''; changed(); if (out.onError) out.onError(e); }).finally(() => { lk.busy = false; });
+  }
+  function relock() { lk.open = false; closePin(); dirty = true; kick(); }
+  // left alone for as long as the knob takes to fall asleep: locked again
+  function touched() { clearTimeout(relockT); if (opts.lock) relockT = setTimeout(relock, opts.idleMs || 45000); }
+  out.resetLock = () => { lk.wrong = lk.until = lk.cool = 0; lk.switched = []; relock(); };
+
   /* ----- moving about, like the knob ----- */
   function turn(steps) {
     if (!steps || !M.rooms.length) return;
+    touched();
+    if (K.screen === 'adjust' && pageKind() !== 'scene' && !allowed(openItem().k)) return;
     const now = performance.now(), dt = now - K.lastTurn; K.lastTurn = now;
     const sps = dt > 400 ? 0 : Math.abs(steps) * 1000 / Math.max(dt, 10);
     K.speed = dt > 400 ? sps : 0.5 * K.speed + 0.5 * sps;
@@ -605,11 +676,12 @@ function createKnob(root, opts) {
       K.adj = v; K.adjUntil = performance.now() + delay + 4000; K.pending = true; changed();
       clearTimeout(K.sendT);
       K.sendT = setTimeout(() => {
-        K.pending = false; K.adjUntil = performance.now() + 4000; sendValue(it, page, v); changed();
+        K.pending = false; K.adjUntil = performance.now() + 4000; sendValue(it, page, v); noteSwitch(it.k); changed();
         setTimeout(() => { dirty = true; kick(); }, 4020);
       }, delay);
       return;
     }
+    clearTimeout(K.sendT); K.sendT = setTimeout(() => noteSwitch(it.k), opts.sendDelay || 500);   // counts like a sent one
     K.adj = v; K.adjUntil = performance.now() + HOLD_MS; changed();
     setTimeout(() => { dirty = true; kick(); }, HOLD_MS + 20);
   }
@@ -655,6 +727,8 @@ function createKnob(root, opts) {
     return false;
   }
   function open(slot) {
+    touched();
+    if (K.screen === 'pin') { K.sel = slot; pinDigit(slot); return; }
     if (K.screen === 'home') {
       K.room = slot; K.screen = 'room'; K.group = null; K.sel = 0;
       if (roomItems().length === 1) { K.slot = 0; K.page = firstPage(openItem()); K.screen = 'adjust'; }   // a room with one thing
@@ -662,6 +736,8 @@ function createKnob(root, opts) {
       K.sel = slot; const it = slotItem(slot); if (!it) return;
       const x = S(it);
       if (it.k === 'l' && !x.dimmable && !it.members.length) {         // a light that only switches: a tap switches it
+        if (!allowed('l')) return;
+        noteSwitch('l');
         if (opts.live) call('light.toggle', { entity_id: it.e }); else if (out.onButton) out.onButton('power');
         return;
       }
@@ -670,6 +746,8 @@ function createKnob(root, opts) {
     K.adj = null; K.sceneSel = 0; changed();
   }
   function back() {
+    touched();
+    if (K.screen === 'pin') { closePin(); return; }
     const lone = K.group && K.group.members.length === 1, loneRoom = !K.group && roomItems().length === 1;
     if (K.screen === 'adjust' && loneRoom) { K.screen = 'home'; K.sel = K.room; }
     else if (K.screen === 'adjust' && !lone) { K.screen = 'room'; K.sel = K.slot; }
@@ -684,11 +762,15 @@ function createKnob(root, opts) {
     if (np !== K.page) { K.page = np; K.adj = null; changed(); }
   }
   function button(action) {
+    touched();
     if (action === 'members') {
       const g = openItem(); K.group = g; K.groupSlot = K.slot; K.sel = 0;
       if (g.members.length === 1) { K.slot = 0; K.page = firstPage(openItem()); K.screen = 'adjust'; } else K.screen = 'room';
       changed(); return;
     }
+    const kind = openItem().k;
+    if (!allowed(kind, action !== 'stop' && action !== 'save')) return;
+    if (['power', 'up', 'down'].includes(action) || action === 'restore' && scenesOf(opts.scenes, openItem().e)[K.sceneSel]) noteSwitch(kind);
     if (opts.live && action !== 'save' && act(action)) return;   // the others act on the house: only with Live on
     if (out.onButton) out.onButton(action);
   }
@@ -709,11 +791,29 @@ function createKnob(root, opts) {
   // where the knob is, for the outline: the room and the thing under the pointer or open
   function where() {
     if (!M.rooms.length) return {};
-    if (K.screen === 'home') return { room: M.rooms[K.sel] };
+    const pin = K.screen === 'pin', screen = pin ? lk.from : K.screen, sel = pin ? lk.sel : K.sel;
+    if (screen === 'home') return { room: M.rooms[sel] };
     const r = M.rooms[K.room];
-    if (K.screen === 'room') return { room: r, item: K.group ? K.group : slotItem(K.sel), member: K.group ? slotItem(K.sel) : null };
+    if (screen === 'room') return { room: r, item: K.group ? K.group : slotItem(sel), member: K.group ? slotItem(sel) : null };
     return { room: r, item: K.group || openItem(), member: K.group ? openItem() : null, open: true };
   }
+
+  /* ----- drawing: the code, and the pause ----- */
+  function drawPin() {
+    const wait = left(lk.until) > 0, r0 = 76, r1 = 168, mid = (r0 + r1) / 2; selW = 64;
+    let h = '', top = '';
+    for (let i = 0; i < 10; i++) {
+      const [a0, a1] = span(i, 10, 64), isSel = i === K.sel, c = (a0 + a1) / 2;
+      const w = wedge(a0, a1 - 1, r0, r1, mixw(FLOOR_HUES[5], wait ? 0.12 : isSel ? 0.5 : (i % 2 ? 0.28 : 0.2)));
+      if (isSel) top = wedge(a0 - 1, a1, r0 - 2, r1 + 2, wait ? C.DIM : C.TEXT) + w + T(180, 180 - mid, String(i), 'name', wait ? C.DIM : C.TEXT);
+      else h += w + T(px(c, mid), py(c, mid), String(i), 'small', wait ? C.DIM : C.TEXT);
+    }
+    h += top + icon('pointer', 180, 5, C.TEXT) + circle(180, 180, 70, C.HUB, 0x232B35) + T(180, 150, 'Locked', 'title', C.TEXT);
+    h += T(180, 174, wait ? `Wait ${left(lk.until)} s` : lk.bad ? 'Wrong code' : 'Enter code', 'text', C.MUTED);
+    for (let d = 0; d < 3; d++) h += circle(160 + d * 20, 196, 5, d < lk.pin.length ? C.TEXT : C.HUB, C.MUTED, 1);
+    return h + T(180, 218, '‹ back', 'small', C.DIM);
+  }
+  const drawCool = () => cooling('l') && K.screen !== 'pin' ? wedge(0, 359.9 * clamp((lk.cool - performance.now()) / COOL_MS, 0.003, 1), 173, 179, KIND_COLOUR.l) : '';
 
   /* ----- drawing: browse (the floors ring, a room's things, a group's lights) ----- */
   function span(i, n, sw) {
@@ -757,7 +857,8 @@ function createKnob(root, opts) {
         if (it.k === 'h' && isFinite(x.cur) && isFinite(x.target)) kc = tempCol(x.cur - x.target);
         if (!isSel && other >= 16) {
           over += icon(it.members.length ? 'group' : KIND_ICON[it.k], px(c, mid + 4), py(c, mid + 4), active ? kc : C.OFF);
-          if (it.members.length && other >= 24)
+          if (locked(it.k)) over += icon('lock', px(c, mid - 22), py(c, mid - 22), C.MUTED, 12);
+          else if (it.members.length && other >= 24)
             over += T(px(c, mid - 22), py(c, mid - 22), `${membersOn(it)}/${it.members.length}`, 'small', active ? C.MUTED : C.OFF);
         }
         // along the rim: how bright, how far open, how loud, how far the valve is open
@@ -774,7 +875,9 @@ function createKnob(root, opts) {
     h += icon('pointer', 180, 5, C.TEXT);
     if (n > 0) {
       const name = home ? M.rooms[K.sel].n : slotItem(K.sel).n, sub = home ? roomSub(M.rooms[K.sel]) : slotSub(slotItem(K.sel));
-      h += T(180, 180 - (mid + 10), fit(name, 'name', 150), 'name', onCol(selFill)) + T(180, 180 - (mid - 12), fit(sub, 'small', 150), 'small', onCol(selFill));
+      const pad = !home && locked(slotItem(K.sel).k);
+      h += T(180, 180 - (mid + 10), fit(name, 'name', 150), 'name', onCol(selFill)) + T(180 + (pad ? 8 : 0), 180 - (mid - 12), fit(sub, 'small', 134), 'small', onCol(selFill));
+      if (pad) h += icon('lock', 180 - measure(fit(sub, 'small', 134), 'small') / 2 - 3, 180 - (mid - 12), onCol(selFill), 12);
     }
     // the hub: what is shown, and the way back
     h += circle(180, 180, 70, C.HUB, 0x232B35);
@@ -789,9 +892,9 @@ function createKnob(root, opts) {
       if (isFinite(batt)) h += T(180, out2 ? 222 : 205, Math.round(batt) + ' %', 'small', batt < 10 ? C.RED : C.DIM);
     } else if (K.group) {
       h += T(180, 158, fit(K.group.n, K.group.n.length > 10 ? 'name' : 'title', 118), K.group.n.length > 10 ? 'name' : 'title', C.TEXT);
-      h += T(180, 182, `${membersOn(K.group)} of ${K.group.members.length} on`, 'text', C.MUTED) + T(180, 206, '‹ back', 'small', C.DIM);
+      h += T(180, 182, cooling('l') ? `Wait ${left(lk.cool)} s` : `${membersOn(K.group)} of ${K.group.members.length} on`, 'text', C.MUTED) + T(180, 206, '‹ back', 'small', C.DIM);
     } else {
-      const r = M.rooms[K.room], on = lightsOn(r), sub = on ? on + (on === 1 ? ' light' : ' lights') : 'Lights off', f = r.n.length > 10 ? 'name' : 'title';
+      const r = M.rooms[K.room], on = lightsOn(r), sub = cooling('l') ? `Wait ${left(lk.cool)} s` : on ? on + (on === 1 ? ' light' : ' lights') : 'Lights off', f = r.n.length > 10 ? 'name' : 'title';
       h += T(180, 158, fit(r.n, f, 118), f, C.TEXT);
       const hx = r.heat && S(r.heat);
       if (hx && isFinite(hx.cur)) {
@@ -842,7 +945,9 @@ function createKnob(root, opts) {
       const nr = s === 1 ? 97 : 122;
       h += T(px(-90 + s * 90, nr), py(-90 + s * 90, nr), String(s + 1), 'text', sel ? C.TEXT : C.OFF);
     }
-    h += T(180, 52, PAGE_NAME[page], 'small', C.MUTED, 'letter-spacing="1"');
+    const shut = locked(it.k), ty = ps.length > 1 ? 52 : 66;   // without page dots: lower, clear of the arc
+    h += T(shut ? 188 : 180, ty, PAGE_NAME[page], 'small', C.MUTED, 'letter-spacing="1"');
+    if (shut) h += icon('lock', 180 - measure(PAGE_NAME[page], 'small') / 2 - 8, ty - 1, C.MUTED, 12);
     if (ps.length > 1) {
       const x0 = 180 - (ps.length * 8 + (ps.length - 1) * 8) / 2 + 4;
       ps.forEach((p, d) => {
@@ -882,6 +987,7 @@ function createKnob(root, opts) {
         date = slot.saved ? 'Saved ' + new Date(slot.saved * 1000).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Saved';
       }
     }
+    if (cooling(it.k)) sub = `Wait ${left(lk.cool)} s`;
     if (scene) {
       h += T(180, 119, fit('‹ ' + backName, 'small', 140), 'small', C.DIM) + T(180, 140, fit(it.n, 'name', 150), 'name', C.TEXT);
       // the chosen slot: a small ring with a piece per light, in its saved colour
@@ -912,7 +1018,7 @@ function createKnob(root, opts) {
     btns.forEach(([name, on, grey], i) => {
       const bx = px(at[i], r), by = py(at[i], r);
       h += `<g data-btn="${name}" style="cursor:pointer">` + circle(bx.toFixed(1), by.toFixed(1), 22, on ? kc : C.BTN, 0x2A3542) +
-        icon(name === 'pause' ? 'pause' : name, bx, by, grey ? C.OFF : on ? C.BG : C.TEXT) + '</g>';
+        icon(name === 'pause' ? 'pause' : name, bx, by, grey ? C.OFF : on ? C.BG : shut && name !== 'members' ? C.OFF : C.TEXT) + '</g>';
     });
     // heating: how far the valve is open
     if (heat && x.valve >= 0) {
@@ -930,8 +1036,8 @@ function createKnob(root, opts) {
     if (Math.abs(K.animOff) > 0.3) K.animOff *= Math.exp(-dt / GLIDE_TAU); else K.animOff = 0;
     if (!dirty && !K.animOff) { K.animLast = 0; return; }
     dirty = false;
-    const body = !hass ? '' : K.screen === 'adjust' && M.rooms.length && openItem() ? drawAdjust() : drawBrowse();
-    svg.innerHTML = `<defs><clipPath id="screen"><circle cx="180" cy="180" r="180"/></clipPath></defs><g clip-path="url(#screen)"><circle cx="180" cy="180" r="180" fill="${hex(C.BG)}"/>${body}</g>`;
+    const body = !hass ? '' : K.screen === 'pin' ? drawPin() : K.screen === 'adjust' && M.rooms.length && openItem() ? drawAdjust() : drawBrowse();
+    svg.innerHTML = `<defs><clipPath id="screen"><circle cx="180" cy="180" r="180"/></clipPath></defs><g clip-path="url(#screen)"><circle cx="180" cy="180" r="180" fill="${hex(C.BG)}"/>${body}${hass ? drawCool() : ''}</g>`;
     if (K.animOff) kick();
   }
   function kick() { if (!raf) raf = requestAnimationFrame(render); }
@@ -946,7 +1052,7 @@ function createKnob(root, opts) {
     const steps = Math.trunc(K.wheel / 60); if (steps) { K.wheel -= steps * 60; turn(steps); }
   }, { passive: false });
   let down = null;
-  svg.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY }; });
+  svg.addEventListener('pointerdown', e => { touched(); down = { x: e.clientX, y: e.clientY }; });
   svg.addEventListener('pointerup', e => {
     if (!down) return; const dx = e.clientX - down.x, dy = e.clientY - down.y; down = null;
     if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) { swipe(dx < 0 ? 1 : -1); return; }
@@ -991,7 +1097,7 @@ function createKnob(root, opts) {
     return M;
   };
   out.where = where; out.goTo = goTo; out.model = () => M;
-  setInterval(() => { if (K.screen === 'home') { dirty = true; kick(); } }, 15000);   // the clock
+  setInterval(() => { if (K.screen === 'pin' && !inHours()) closePin(); dirty = true; kick(); }, 15000);   // the clock, and the child lock's hours
   return out;
 }
 
@@ -1134,6 +1240,11 @@ input[type=range]{width:100%;accent-color:var(--accent);}
 select{background:#0b1119;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font:inherit;font-size:13px;min-width:0;max-width:100%;}
 input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;justify-self:start;}
 .panel.off .set:not(.live){opacity:.45;}
+.code{display:flex;gap:8px;} .code input{width:76px;background:#0b1119;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font:inherit;letter-spacing:2px;}
+.hours{grid-column:2/-1;display:flex;align-items:center;gap:8px;} .hours input{background:#0b1119;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font:inherit;color-scheme:dark;}
+@media(max-width:640px){.hours{grid-column:1/-1;}}
+.kinds{display:flex;flex-wrap:wrap;gap:6px 16px;} .kinds label{display:flex;align-items:center;gap:6px;cursor:pointer;}
+.switch input:disabled ~ span{opacity:.45;}
 @media (max-width:560px){.set{grid-template-columns:minmax(0,1fr) auto;padding:8px 0;}.set>label:first-child,.set .hint{grid-column:1 / -1;}.set .hint{margin-top:0;}.set select{width:100%;min-width:0;}}
 .sc{display:grid;grid-template-columns:minmax(110px,1fr) repeat(3,118px);gap:8px;align-items:center;padding:6px 4px;border-top:1px solid var(--line);}
 .sc:first-of-type{border-top:none;}
@@ -1206,6 +1317,7 @@ class OrbitRemotePanel extends HTMLElement {
     // Live: the copy acts on the house as the knob would; off each time the editor opens
     this._knob.onButton = a => this._status(a === 'save' ? 'Save scenes on the knob itself: they live in its flash'
       : 'Turn on Live (under the knob) to switch things from here');
+    this._opts.checkCode = code => this._ws('check_code', { code }).then(r => r.ok);
     this._knob.onError = e => this._status('Home Assistant refused it (' + (e && e.message || e) + ')', true);
     sr.getElementById('live').onchange = e => {
       this._opts.live = e.target.checked;
@@ -1252,13 +1364,20 @@ class OrbitRemotePanel extends HTMLElement {
     const delayEnt = k.nums.find(x => /send_after/.test(x.e));
     this._opts.sendDelay = (delayEnt && num(h.states[delayEnt.e].state)) || 500;
     if (k.battery) this._opts.battery = k.battery;
+    // the child lock on the ring here: only if wanted, and locked again after the time the knob takes to sleep
+    const secs = re => { const e = k.nums.find(x => re.test(x.e)); return (e && num(h.states[e.e].state)) || 0; };
+    this._opts.idleMs = (secs(/dim_the_screen_after/) + secs(/sleep_after/)) * 1000 || 45000;
+    this._opts.lock = k.lock && this._ringLock() ? k.lock : null;
+    this._opts.tz = h.config && h.config.time_zone;
+    const lsig = JSON.stringify(this._opts.lock);
+    if (lsig !== this._lsig) { this._lsig = lsig; this._knob.resetLock(); }
     this._model = this._knob.update(h, { source: this._source, floors: this._L.f });
     this._renderStatus(k);
     // the settings and scenes tabs: only when what they show has changed, and not while a slider is held
     const ksig = this._tab + '|' + JSON.stringify(k.all.map(e => [e, h.states[e] && h.states[e].state])) + '|' + this._L.o + '|' +
-      JSON.stringify(this._data ? [this._data.scenes, this._data.pending_clear, this._data.stay_awake] : this._missing) + '|' + JSON.stringify(this._L) + '|' + Object.keys(h.states).length;
+      JSON.stringify(this._data ? [this._data.scenes, this._data.pending_clear, this._data.stay_awake, this._data.lock, this._ringLock(), this._data.firmware] : this._missing) + '|' + JSON.stringify(this._L) + '|' + Object.keys(h.states).length;
     const act = this._sr.activeElement;
-    if (ksig !== this._ksig && !(act && (act.type === 'range' || act.tagName === 'SELECT'))) {
+    if (ksig !== this._ksig && !(act && (act.type === 'range' || act.type === 'time' || act.tagName === 'SELECT' || act.id === 'lockcode'))) {
       this._ksig = ksig;
       if (this._tab === 'settings') this._renderSettings(k);
       if (this._tab === 'scenes') this._renderScenes(k);
@@ -1326,6 +1445,7 @@ class OrbitRemotePanel extends HTMLElement {
       awake: awakeE ? h.states[awakeE].state === 'on' : up(bs),
       node: kn, stay: this._data ? !!D.stay_awake : null,
       canTry: svc('try_vibration'), canClear: !!this._data, pending: D.pending_clear || [],
+      lock: D.lock || null, canLock: svc('set_lock'),
       fw: D.firmware || null, fwLatest: D.firmware_latest || null,
     };
   }
@@ -1382,8 +1502,9 @@ class OrbitRemotePanel extends HTMLElement {
       if (old) o += `<div class="note">${esc(k.fwLatest)} is out: turn on Never sleep, then install the knob again in ESPHome Builder.</div>`;
     }
     if (k.found && !k.nums.length) o += '<div class="note">This knob has none of the settings yet: flash it with the current firmware.</div>';
-    o += '</div>';
+    o += '</div>' + this._lockPanel(k);
     el.innerHTML = o;
+    this._lockEvents(k, el);
     sr.getElementById('outside').onchange = e => { const v = e.target.value; e.target.blur(); this._change(L => { L.o = v; }); };
     const fmt = e => (k.nums.find(x => x.e === e) || {}).spec;
     el.querySelectorAll('[data-num]').forEach(r => {
@@ -1401,6 +1522,66 @@ class OrbitRemotePanel extends HTMLElement {
     el.querySelectorAll('[data-stay]').forEach(c => c.onchange = () => this._ws('set_stay_awake', { on: c.checked })
       .then(r => this._status(c.checked ? (r && r.sent ? 'The knob stays awake' : 'The knob stays awake once it next wakes') : 'The knob sleeps again'))
       .catch(e => { c.checked = !c.checked; this._status('Not changed (' + (e && e.message || e) + ')', true); }));
+  }
+
+  /* ---------- child lock: a code for some kinds, and a pause after too many switches ---------- */
+  // whether the ring here asks for the code too: this browser's own choice, the knob is not affected
+  _ringLock() {
+    if (this._ringLk == null) {
+      let v = null; try { v = localStorage.getItem('orbit-remote-ring-lock'); } catch (e) { /* no storage: the default */ }
+      this._ringLk = v == null ? !!(this._cfg || {}).ring_lock : v === '1';
+    }
+    return this._ringLk;
+  }
+  _lockPanel(k) {
+    const L = k.lock; if (!L) return '';
+    const sw = (id, on, off) => `<label class="switch"><input type="checkbox" id="${id}"${on ? ' checked' : ''}${off ? ' disabled' : ''}><span class="sw"></span><span>${on ? 'On' : 'Off'}</span></label><span></span>`;
+    const kinds = [['h', 'Heating'], ['s', 'Music'], ['b', 'Blinds'], ['l', 'Lights']];
+    return `<div class="panel" id="lockpanel"><div class="bar"><h2>Child lock</h2></div>
+      ${k.canLock ? '' : '<div class="note">The knob needs newer firmware for this: install it again in ESPHome Builder. What you set here is kept for it.</div>'}
+      <div class="set"><label for="lockcode">Code</label><span class="code"><input id="lockcode" type="text" inputmode="numeric" maxlength="3" autocomplete="off" placeholder="${L.has_code ? '•••' : '3 digits'}"><button id="lockset">${L.has_code ? 'Change' : 'Set'}</button></span><span></span>
+        <div class="hint">${L.has_code ? 'A code is set. It is not shown here; if you forget it, set a new one.' : 'Three digits, picked on the knob by turning and tapping'}</div></div>
+      <div class="set"><label for="lockon">Child lock</label>${sw('lockon', L.on, !L.has_code && !L.on)}
+        <div class="hint">${L.has_code ? 'What is locked can be looked at, but asks for the code when it is changed. It locks again when the knob is left alone.' : 'Set a code first'}</div></div>
+      <div class="set"><label>Locked</label><span class="kinds">${kinds.map(([c, n]) => `<label><input type="checkbox" data-kind="${c}"${L.kinds.includes(c) ? ' checked' : ''}> ${n}</label>`).join('')}</span></div>
+      <div class="set"><label for="hourson">Only at certain times</label>${sw('hourson', L.hours)}
+        ${L.hours ? `<span class="hours"><input type="time" id="hfrom" aria-label="Locked from" value="${L.hours[0]}"> to <input type="time" id="hto" aria-label="Locked until" value="${L.hours[1]}"></span>` : ''}
+        <div class="hint">${L.hours ? 'Locked between these times, every day; outside them no code is needed. Can go over midnight.' : 'Off: locked all day'}</div></div>
+      <div class="grp">Cooldown</div>
+      <div class="set"><label for="cooldown">Pause after many switches</label>${sw('cooldown', L.cooldown)}
+        <div class="hint">Lights and blinds: after 6 switches within 10 seconds the knob waits 15 seconds. Works without the lock too; entering the code skips it.</div></div>
+      <div class="grp">In this editor</div>
+      <div class="set"><label for="ringlock">Use on this ring too</label>${sw('ringlock', this._ringLock())}
+        <div class="hint">On: the ring in this editor asks for the code and pauses, just like the knob. Only for this browser; the knob is locked either way.</div></div></div>`;
+  }
+  _lockEvents(k, el) {
+    if (!k.lock) return;
+    const $ = id => el.querySelector('#' + id), kinds = () => [...el.querySelectorAll('[data-kind]')].filter(c => c.checked).map(c => c.dataset.kind);
+    const set = (change, done) => this._ws('set_lock', change)
+      .then(r => this._status(done + (r && r.sent ? '' : ' · the knob gets it when it next wakes')))
+      .catch(e => { this._ksig = null; this._update(); this._status('Not changed (' + (e && e.message || e) + ')', true); });
+    const code = () => {
+      const f = $('lockcode'), v = f.value.trim();
+      if (!/^[0-9]{3}$/.test(v)) { this._status('The code is three digits', true); f.focus(); return; }
+      f.value = ''; f.blur(); set({ code: v }, 'Code saved');
+    };
+    $('lockset').onclick = code;
+    $('lockcode').onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') code(); };
+    $('lockon').onchange = e => set({ on: e.target.checked }, e.target.checked ? 'Child lock on' : 'Child lock off');
+    $('cooldown').onchange = e => set({ cooldown: e.target.checked }, e.target.checked ? 'Cooldown on' : 'Cooldown off');
+    $('hourson').onchange = e => set({ hours: e.target.checked ? ['06:00', '21:00'] : null }, e.target.checked ? 'Locked from 06:00 to 21:00' : 'Locked all day');
+    ['hfrom', 'hto'].forEach(id => { const f = $(id); if (f) f.onchange = () => {
+      const v = [$('hfrom').value, $('hto').value];
+      clearTimeout(this._hoursT);                            // typing a time gives a change per digit: only the last one counts
+      if (!v[0] || !v[1]) return;
+      this._hoursT = setTimeout(() => set({ hours: v }, v[0] === v[1] ? 'Locked all day' : `Locked from ${v[0]} to ${v[1]}`), 1000);
+    }; });
+    $('ringlock').onchange = e => {
+      this._ringLk = e.target.checked;
+      try { localStorage.setItem('orbit-remote-ring-lock', this._ringLk ? '1' : '0'); } catch (err) { /* until the page is closed */ }
+      this._update(); this._status(this._ringLk ? 'The ring here works like the locked knob' : 'The ring here is not locked');
+    };
+    el.querySelectorAll('[data-kind]').forEach(c => c.onchange = () => set({ kinds: kinds() }, 'Saved'));
   }
 
   /* ---------- scenes saved on the knob: look, and clear a slot ---------- */
@@ -1636,6 +1817,7 @@ console.info(`%c ORBIT-REMOTE %c ${ORBIT_VERSION} `, 'color:#0a0f16;background:#
 </script>
 <script>
   const card = document.getElementById('card');
+  card.panel = { config: { ring_lock: true } };   // the ring asks for the child lock's code
   let hass;
   const push = h => { hass = h; card.hass = h; };
   push(OrbitDemo.makeHass(push));

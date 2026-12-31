@@ -24,5 +24,10 @@ ACTION_SET_ROOMS = "set_rooms"
 ACTION_SET_SCENES = "set_scenes"
 ACTION_CLEAR_SCENE = "clear_scene"
 ACTION_SET_STAY_AWAKE = "set_stay_awake"
+ACTION_SET_LOCK = "set_lock"
+
+# the child lock: what it can hold, as in the layout, with the bit the knob knows each by
+LOCK_KINDS = {"l": 1, "b": 2, "s": 4, "h": 8}  # lights, blinds, speakers, heating
+LOCK_DEFAULT = {"on": False, "kinds": ["b", "s", "h"], "code": "", "cooldown": False, "hours": None}
 
 SIGNAL_UPDATED = "orbit_remote_updated_{}"

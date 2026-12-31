@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -288,3 +291,81 @@ async def test_firmware_notice(hass: HomeAssistant, entry) -> None:
 async def test_no_notice_without_a_knob(hass: HomeAssistant, entry) -> None:
     """No knob device found (yet): nothing to say."""
     assert ir.async_get(hass).async_get_issue("orbit_remote", f"old_firmware_{entry.entry_id}") is None
+
+
+async def test_child_lock(hass: HomeAssistant, entry, knob, hass_ws_client) -> None:
+    """A code first; then sent to the knob now and on each connection. The code is never given out."""
+    ws = await hass_ws_client(hass)
+    n = 0
+
+    async def lock(**change) -> dict:
+        nonlocal n
+        n += 1
+        await ws.send_json({"id": n, "type": "orbit_remote/set_lock", **change})
+        return await ws.receive_json()
+
+    assert (await lock(on=True))["error"]["code"] == "no_code"
+    assert not (await lock(code="12"))["success"] and not (await lock(code="1234"))["success"]
+    assert not (await lock(code="12a"))["success"] and not (await lock(kinds=["x"]))["success"]
+    assert knob.of("set_lock") == []
+    assert (await lock(code="042"))["result"] == {"sent": True}
+    assert (await lock(on=True))["result"] == {"sent": True}
+    assert knob.of("set_lock")[-1] == {"lock": "v1|1|14|042|0"}   # blinds, speakers and heating
+    knob.awake = False
+    assert (await lock(kinds=["h", "l"], cooldown=True))["result"] == {"sent": False}
+    state = entry.runtime_data.state()["lock"]
+    assert state == {"on": True, "kinds": ["h", "l"], "cooldown": True, "hours": None, "has_code": True}
+    # kept over a restart, and given to the knob when it connects
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    knob.awake = True
+    await hass.services.async_call(DOMAIN, "send_rooms", {"knob": "orbit_remote"}, blocking=True)
+    await hass.async_block_till_done()
+    assert knob.of("set_lock")[-1] == {"lock": "v1|1|9|042|1"}
+
+
+async def test_child_lock_hours(hass: HomeAssistant, entry, knob, hass_ws_client) -> None:
+    """Sent as minutes since midnight; without them the lock holds all day."""
+    ws = await hass_ws_client(hass)
+    await entry.runtime_data.async_set_lock({"code": "042", "on": True})
+    for n, (hours, tail) in enumerate(
+        ((["06:00", "21:00"], "|360|1260"), (["21:30", "06:05"], "|1290|365"), (None, "")), 1
+    ):
+        await ws.send_json({"id": n, "type": "orbit_remote/set_lock", "hours": hours})
+        assert (await ws.receive_json())["success"]
+        assert knob.of("set_lock")[-1] == {"lock": "v1|1|14|042|0" + tail}
+        assert entry.runtime_data.state()["lock"]["hours"] == hours
+    for n, hours in enumerate((["06:00"], ["6:00", "21:00"], ["24:00", "21:00"], ["06:00", "21:60"], "06:00"), 10):
+        await ws.send_json({"id": n, "type": "orbit_remote/set_lock", "hours": hours})
+        assert not (await ws.receive_json())["success"]
+
+
+async def test_check_code(hass: HomeAssistant, entry, knob, hass_ws_client, hass_read_only_access_token) -> None:
+    """For the editor's ring: right or wrong, nothing else; never right without a code; only for admins."""
+    ws = await hass_ws_client(hass)
+    check = {"type": "orbit_remote/check_code"}
+    await ws.send_json({"id": 1, **check, "code": ""})
+    assert (await ws.receive_json())["result"] == {"ok": False}
+    await entry.runtime_data.async_set_lock({"code": "042"})
+    for n, (code, ok) in enumerate((("041", False), ("042", True)), 2):
+        await ws.send_json({"id": n, **check, "code": code})
+        assert (await ws.receive_json())["result"] == {"ok": ok}
+    ws = await hass_ws_client(hass, hass_read_only_access_token)
+    await ws.send_json({"id": 1, **check, "code": "042"})
+    assert (await ws.receive_json())["error"]["code"] == "unauthorized"
+
+
+async def test_child_lock_action(hass: HomeAssistant, entry, knob) -> None:
+    """For automations: on and off, but not on without a code."""
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, "set_child_lock", {"on": True}, blocking=True)
+    await entry.runtime_data.async_set_lock({"code": "123"})
+    await hass.services.async_call(DOMAIN, "set_child_lock", {"on": True, "knob": "orbit-remote"}, blocking=True)
+    assert knob.of("set_lock")[-1] == {"lock": "v1|1|14|123|0"}
+    await hass.services.async_call(DOMAIN, "set_child_lock", {"on": False}, blocking=True)
+    assert knob.of("set_lock")[-1] == {"lock": "v1|0|14|123|0"}
+
+
+async def test_child_lock_not_admin(hass: HomeAssistant, entry, knob, hass_ws_client, hass_read_only_access_token) -> None:
+    ws = await hass_ws_client(hass, hass_read_only_access_token)
+    await ws.send_json({"id": 1, "type": "orbit_remote/set_lock", "on": False})
+    assert (await ws.receive_json())["error"]["code"] == "unauthorized"

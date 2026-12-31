@@ -60,6 +60,11 @@ Ideas for Orbit Remote (Home Ring until 1.7.3), roughly in the order they build 
 - On phones, the ring scrolls away with the page instead of staying over the lists, and the settings use the full width.
 - The device file encrypts updates over Wi-Fi with the API key, without a second key, and refuses unencrypted ones.
 
+## Next release
+
+- Child lock: a three-digit code on the knob for heating, music, blinds or lights, set in the editor, all day or at certain times; an action to switch it from automations. The ring in the editor can use it too, with a checkbox.
+- Cooldown: a pause for lights and blinds after many quick switches.
+
 ## Ideas
 
 ### Editor

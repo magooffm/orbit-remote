@@ -14,6 +14,8 @@ namespace esphome {
 namespace orbit_remote {
 
 static const char *const TAG = "orbit_remote";
+// where the scenes and the child lock are kept in flash (the name from before Orbit Remote, see rooms_store.h)
+static const char *const NVS_NS = "homering";
 
 // ---------- colours (as in the mockups) ----------
 
@@ -28,8 +30,9 @@ static const char *const ACTION_ICON[] = {"\U000F0425", "\U000F1255", "\U000F014
                                           "\U000F0140", "\U000F04AE", "\U000F040A", "\U000F04AD",
                                           "\U000F099B", "\U000F0193"};
 static const char *const I_PAUSE = "\U000F03E4", *const I_POINTER = "\U000F035D";
+static const char *const PADLOCK = "\U000F033E";  // in the small text font
 static const char *const PAGE_NAME[] = {"BRIGHTNESS", "WARM / COOL", "COLOUR", "POSITION", "VOLUME",
-                                        "TARGET TEMPERATURE", "SCENES", "TILT"};
+                                        "TEMPERATURE", "SCENES", "TILT"};
 
 static uint32_t mixc(uint32_t a, uint32_t b, float p) {  // a * p + b * (1 - p)
   uint32_t out = 0;
@@ -437,6 +440,8 @@ void OrbitRemote::on_state_(int index, uint8_t field, StringRef value) {
 // ---------- the model ----------
 
 int OrbitRemote::slot_count_() const {
+  if (this->screen_ == PIN)
+    return 10;
   if (this->screen_ == HOME)
     return this->rooms_.size();
   if (this->group_ >= 0)
@@ -820,6 +825,7 @@ void OrbitRemote::send_() {
     case P_SCENE:
       break;
   }
+  this->note_switch_(this->pend_kind_);
   // Home Assistant's reports lag behind; keep showing what was sent for a moment
   uint32_t until = millis() + 4000;
   if (this->pend_item_ >= 0)
@@ -833,7 +839,13 @@ void OrbitRemote::send_() {
 
 void OrbitRemote::button_(Action action) {
   int i = this->slot_item_(this->slot_);
+  Kind kind = this->slot_kind_(this->slot_);
+  // a group's lights are only a way in; stopping a blind and saving a scene switch nothing, so they never wait
+  if (action != A_MEMBERS && !this->allowed_(kind, action != A_STOP && action != A_SAVE))
+    return;
   this->feedback_kind_(2);
+  if (action == A_POWER || action == A_UP || action == A_DOWN)
+    this->note_switch_(kind);
   switch (action) {
     case A_POWER:
       if (i < 0) {
@@ -873,10 +885,12 @@ void OrbitRemote::button_(Action action) {
     }
     case A_RESTORE:
       this->load_scenes_(i);
-      if (this->scenes_[this->scene_sel_].set)
+      if (this->scenes_[this->scene_sel_].set) {
         this->restore_scene_(i, this->scene_sel_);
-      else
+        this->note_switch_(kind);
+      } else {
         this->feedback_kind_(1);
+      }
       break;
     case A_SAVE:
       this->load_scenes_(i);
@@ -926,6 +940,8 @@ void OrbitRemote::swipe_(int dir) {
 
 void OrbitRemote::turn(int steps) {
   if (steps == 0 || this->rooms_.empty())
+    return;
+  if (this->screen_ == ADJUST && this->page_kind_() != P_SCENE && !this->allowed_(this->slot_kind_(this->slot_)))
     return;
   uint32_t now = millis(), dt = now - this->last_turn_;
   this->last_turn_ = now;
@@ -986,6 +1002,11 @@ void OrbitRemote::turn(int steps) {
 }
 
 void OrbitRemote::open_slot_(int slot) {
+  if (this->screen_ == PIN) {
+    this->sel_ = slot;
+    this->pin_digit_(slot);
+    return;
+  }
   if (this->screen_ == HOME) {
     this->room_ = slot;
     this->screen_ = ROOM;
@@ -1003,6 +1024,9 @@ void OrbitRemote::open_slot_(int slot) {
     int i = this->slot_item_(slot);
     if (i >= 0 && this->items_[i].kind == LIGHT && !this->items_[i].dimmable && this->items_[i].members.empty()) {
       // a light that only switches: a tap switches it
+      if (!this->allowed_(LIGHT))
+        return;
+      this->note_switch_(LIGHT);
       Item &it = this->items_[i];
       this->call_("light.toggle", it.entity);
       it.on = !it.on;
@@ -1021,6 +1045,11 @@ void OrbitRemote::open_slot_(int slot) {
 void OrbitRemote::back_() {
   if (millis() - this->last_swipe_ < 400)
     return;  // the end of a swipe, not a tap
+  if (this->screen_ == PIN) {
+    this->close_pin_();
+    this->feedback_kind_(2);
+    return;
+  }
   bool lone = this->group_ >= 0 && this->items_[this->group_].members.size() == 1;
   bool lone_room = this->group_ < 0 && this->rooms_[this->room_].items.size() == 1;
   if (this->screen_ == ADJUST && lone_room) {
@@ -1043,6 +1072,177 @@ void OrbitRemote::back_() {
   }
   this->feedback_kind_(2);
   this->dirty_ = true;
+}
+
+// ---------- child lock and cooldown ----------
+
+static bool still(uint32_t until) { return until != 0 && (int32_t) (until - millis()) > 0; }
+static int seconds_left(uint32_t until) { return ((int32_t) (until - millis()) + 999) / 1000; }
+static const char *const LOCK_KEY = "lock";
+
+// Local time minus UTC, in minutes. The clock runs on in deep sleep, but the time zone only comes with Home
+// Assistant's time, a moment after waking: this remembers it for that moment.
+static const int NO_OFFSET = 9999;
+RTC_DATA_ATTR static int utc_offset = NO_OFFSET;
+
+void OrbitRemote::check_hours_() {
+  bool in = true;  // also while the time is not known: better locked than not
+  if (this->lock_from_ != this->lock_to_ && this->clock_ != nullptr) {
+    ESPTime t = this->clock_->now();
+    if (t.is_valid()) {
+      int utc = (int) (t.timestamp / 60 % 1440);
+      if (this->time_synced_)
+        utc_offset = t.hour * 60 + t.minute - utc;
+      if (utc_offset != NO_OFFSET) {
+        int m = (utc + utc_offset + 2 * 1440) % 1440, from = this->lock_from_, to = this->lock_to_;
+        in = from < to ? m >= from && m < to : m >= from || m < to;  // the second: over midnight
+      }
+    }
+  }
+  if (in == this->lock_hours_)
+    return;
+  this->lock_hours_ = in;
+  if (!in && this->screen_ == PIN)
+    this->close_pin_();
+  this->dirty_ = true;
+}
+
+bool OrbitRemote::load_lock_(const std::string &text) {
+  if (text == this->lock_text_ || text.rfind("v1|", 0) != 0)
+    return false;
+  std::vector<std::string> part;
+  size_t from = 3;
+  while (true) {
+    size_t to = text.find('|', from);
+    part.push_back(text.substr(from, to == std::string::npos ? to : to - from));
+    if (to == std::string::npos)
+      break;
+    from = to + 1;
+  }
+  if (part.size() < 4)
+    return false;
+  const std::string &code = part[2];
+  bool ok = code.size() == 3 && code.find_first_not_of("0123456789") == std::string::npos;
+  this->lock_text_ = text;
+  this->lock_on_ = part[0] == "1" && ok;  // never a lock that no code opens
+  this->lock_kinds_ = (uint8_t) atoi(part[1].c_str());
+  this->lock_code_ = ok ? code : "";
+  this->cooldown_ = part[3] == "1";
+  bool hours = part.size() >= 6;
+  this->lock_from_ = hours ? atoi(part[4].c_str()) : 0;
+  this->lock_to_ = hours ? atoi(part[5].c_str()) : 0;
+  this->check_hours_();
+  return true;
+}
+
+void OrbitRemote::set_lock(const std::string &text) {
+  // sent again on every connection: the same settings must not lock a knob that is in use
+  if (!this->load_lock_(text))
+    return;
+  nvs_handle_t h;
+  bool ok = nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK;
+  if (ok) {
+    ok = nvs_set_blob(h, LOCK_KEY, text.data(), text.size()) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+  }
+  ESP_LOGI(TAG, "Child lock %s, cooldown %s%s", this->lock_on_ ? "on" : "off", this->cooldown_ ? "on" : "off",
+           ok ? "" : ": could not write to flash");
+  this->pin_wrong_ = 0;
+  this->pin_until_ = this->cool_until_ = 0;
+  this->relock();
+}
+
+void OrbitRemote::relock() {
+  this->unlocked_ = false;
+  if (this->screen_ == PIN)
+    this->close_pin_();
+  this->dirty_ = true;
+}
+
+bool OrbitRemote::locked_(Kind k) const {
+  return this->lock_on_ && this->lock_hours_ && !this->unlocked_ && (this->lock_kinds_ & (1 << (k == ALL_LIGHTS ? LIGHT : k)));
+}
+
+// whoever knows the code does not have to wait
+bool OrbitRemote::cooling_(Kind k) const {
+  return this->cooldown_ && !(this->lock_on_ && this->unlocked_) && (k == LIGHT || k == ALL_LIGHTS || k == BLIND) &&
+         still(this->cool_until_);
+}
+
+bool OrbitRemote::allowed_(Kind k, bool cooldown) {
+  if (this->locked_(k)) {
+    this->open_pin_();
+    return false;
+  }
+  if (cooldown && this->cooling_(k)) {
+    this->feedback_kind_(1);
+    return false;
+  }
+  return true;
+}
+
+void OrbitRemote::note_switch_(Kind k) {
+  if (!this->cooldown_ || (this->lock_on_ && this->unlocked_) || (k != LIGHT && k != ALL_LIGHTS && k != BLIND))
+    return;
+  uint32_t now = millis();
+  if (this->switched_n_ == BURST) {
+    for (int i = 1; i < BURST; i++)
+      this->switched_[i - 1] = this->switched_[i];
+    this->switched_n_--;
+  }
+  this->switched_[this->switched_n_++] = now;
+  if (this->switched_n_ == BURST && now - this->switched_[0] <= BURST_MS) {
+    this->cool_until_ = now + COOL_MS;
+    this->switched_n_ = 0;
+    this->dirty_ = true;
+  }
+}
+
+void OrbitRemote::open_pin_() {
+  this->pin_from_ = this->screen_;
+  this->pin_sel_ = this->sel_;
+  this->screen_ = PIN;
+  this->sel_ = 0;
+  this->anim_off_ = 0;
+  this->pin_.clear();
+  this->pin_bad_ = false;
+  this->feedback_kind_(1);
+  this->dirty_ = true;
+}
+
+void OrbitRemote::close_pin_() {
+  this->screen_ = this->pin_from_;
+  this->sel_ = this->pin_sel_;
+  this->anim_off_ = 0;
+  this->pin_.clear();
+  this->dirty_ = true;
+}
+
+void OrbitRemote::pin_digit_(int digit) {
+  this->dirty_ = true;
+  if (still(this->pin_until_)) {
+    this->feedback_kind_(1);
+    return;
+  }
+  this->pin_bad_ = false;
+  this->pin_ += (char) ('0' + digit);
+  this->feedback_kind_(2);
+  if (this->pin_.size() < 3)
+    return;
+  if (this->pin_ == this->lock_code_) {
+    this->unlocked_ = true;
+    this->pin_wrong_ = 0;
+    this->close_pin_();
+    return;
+  }
+  this->pin_.clear();
+  this->pin_bad_ = true;
+  this->set_timeout("wrong1", 150, [this]() { this->feedback_kind_(1); });
+  this->set_timeout("wrong2", 350, [this]() { this->feedback_kind_(1); });
+  if (++this->pin_wrong_ >= PIN_TRIES) {
+    this->pin_wrong_ = 0;
+    this->pin_until_ = millis() + PIN_WAIT_MS;
+  }
 }
 
 static lv_point_t touch_point() {
@@ -1102,6 +1302,17 @@ void OrbitRemote::on_gesture_(lv_event_t *e) {
 // ---------- drawing ----------
 
 void OrbitRemote::setup() {
+  // the child lock from last time, so it holds before Home Assistant is connected
+  nvs_handle_t h;
+  if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+    size_t len = 0;
+    if (nvs_get_blob(h, LOCK_KEY, nullptr, &len) == ESP_OK && len > 0 && len < 64) {
+      std::string text(len, 0);
+      if (nvs_get_blob(h, LOCK_KEY, text.data(), &len) == ESP_OK)
+        this->load_lock_(text);
+    }
+    nvs_close(h);
+  }
   this->build_();
 }
 
@@ -1219,6 +1430,15 @@ void OrbitRemote::build_() {
   lv_obj_set_style_pad_hor(this->hub_temp_, 7, 0);
   lv_obj_set_style_pad_ver(this->hub_temp_, 1, 0);
   this->hub_sub_ = make_label(row, this->f_text_, MUTED);
+  // the code's digits so far
+  this->pin_row_ = make_row(this->hub_, 10);
+  lv_obj_set_style_pad_top(this->pin_row_, 4, 0);
+  for (int d = 0; d < 3; d++) {
+    this->pin_dot_[d] = make_round(this->pin_row_, 10, TEXT);
+    lv_obj_set_style_border_color(this->pin_dot_[d], lv_color_hex(MUTED), 0);
+    lv_obj_set_style_border_width(this->pin_dot_[d], 1, 0);
+  }
+  show(this->pin_row_, false);
   lv_obj_t *foot = make_row(this->hub_, 6);
   lv_obj_set_style_pad_top(foot, 4, 0);
   this->hub_dot_ = make_round(foot, 8, DIM);
@@ -1345,6 +1565,21 @@ void OrbitRemote::build_() {
   this->pill_text_ = make_label(this->pill_, this->f_text_, TEXT);
   lv_obj_center(this->pill_text_);
 
+  // the cooldown: a thin ring at the edge that runs out
+  this->cool_arc_ = lv_arc_create(this->scr_);
+  lv_obj_remove_style_all(this->cool_arc_);
+  lv_obj_remove_flag(this->cool_arc_, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_size(this->cool_arc_, 358, 358);
+  lv_obj_align(this->cool_arc_, LV_ALIGN_CENTER, 0, 0);
+  lv_arc_set_rotation(this->cool_arc_, 270);
+  lv_arc_set_bg_angles(this->cool_arc_, 0, 360);
+  lv_arc_set_range(this->cool_arc_, 0, 1000);
+  lv_obj_set_style_arc_opa(this->cool_arc_, LV_OPA_TRANSP, LV_PART_MAIN);
+  lv_obj_set_style_arc_width(this->cool_arc_, 6, LV_PART_MAIN);
+  lv_obj_set_style_arc_width(this->cool_arc_, 6, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(this->cool_arc_, lv_color_hex(KIND_COLOUR[LIGHT]), LV_PART_INDICATOR);
+  show(this->cool_arc_, false);
+
   // how long the display takes to draw a frame, logged while it is busy (for tuning the glide)
   lv_display_t *disp = lv_display_get_default();
   lv_display_add_event_cb(disp, on_refr_, LV_EVENT_REFR_START, this);
@@ -1385,6 +1620,18 @@ void OrbitRemote::loop() {
       this->dirty_ = true;
     }
   }
+  // the child lock's hours begin or end
+  if (millis() - this->hours_checked_ >= 1000) {
+    this->hours_checked_ = millis();
+    this->check_hours_();
+  }
+  // a countdown on screen moves by itself, and goes when it is over
+  bool waiting = this->cooling_(LIGHT) || (this->screen_ == PIN && still(this->pin_until_));
+  if (waiting != this->waiting_ || (waiting && millis() - this->wait_drawn_ >= 250)) {
+    this->waiting_ = waiting;
+    this->wait_drawn_ = millis();
+    this->dirty_ = true;
+  }
   if (!this->dirty_)
     return;
   uint32_t now = millis();
@@ -1399,7 +1646,14 @@ void OrbitRemote::render_() {
   bool adj = this->screen_ == ADJUST && !this->rooms_.empty();
   show(this->browse_, !adj);
   show(this->adjust_, adj);
-  if (adj)
+  bool cool = this->cooling_(LIGHT) && this->screen_ != PIN;
+  show(this->cool_arc_, cool);
+  if (cool)
+    lv_arc_set_value(this->cool_arc_, (int) ((this->cool_until_ - millis()) * 1000 / COOL_MS));
+  this->pin_fonts_(this->screen_ == PIN);
+  if (this->screen_ == PIN)
+    this->render_pin_();
+  else if (adj)
     this->render_adjust_();
   else
     this->render_browse_();
@@ -1420,6 +1674,70 @@ void OrbitRemote::span_(int i, int n, float sel_w, float &a0, float &a1) const {
   float b1 = k == 0 ? sel_w / 2 : b0 + other;
   a0 = roundf(b0) + off;
   a1 = roundf(b1) + off;
+}
+
+// the code screen borrows the ring's labels, with bigger digits
+void OrbitRemote::pin_fonts_(bool pin) {
+  if (pin == this->pin_shown_)
+    return;
+  this->pin_shown_ = pin;
+  for (int i = 0; i < 10; i++)
+    lv_obj_set_style_text_font(this->name_[i], pin ? this->f_title_ : this->f_small_, 0);
+  lv_obj_set_style_text_font(this->sel_name_, pin ? this->f_title_ : this->f_name_, 0);
+  show(this->pin_row_, pin);
+}
+
+void OrbitRemote::render_pin_() {
+  const int n = 10, r0 = 76, r1 = 168;
+  const float sel_w = 64, mid = (r0 + r1) / 2.0f;
+  this->sel_w_ = sel_w;
+  for (int i = 0; i < MAX_SLICES; i++) {
+    show(this->slice_[i], false);
+    show(this->band_[i], false);
+    show(this->level_[i], false);
+    show(this->icon_[i], false);
+    for (int d = 0; d < 3; d++)
+      show(this->dot_[i][d], false);
+    show(this->name_[i], false);
+  }
+  bool wait = still(this->pin_until_);
+  char b[24];
+  for (int i = 0; i < n; i++) {
+    float a0, a1;
+    this->span_(i, n, sel_w, a0, a1);
+    bool is_sel = i == this->sel_;
+    uint32_t fill = mixw(FLOOR_HUES[5], wait ? 0.12f : is_sel ? 0.5f : (i % 2 ? 0.28f : 0.2f));
+    snprintf(b, sizeof(b), "%d", i);
+    if (is_sel) {
+      set_wedge(this->sel_slice_, a0, a1 - 1, r0, r1, fill);
+      set_wedge(this->outline_, a0 - 1, a1, r0 - 2, r1 + 2, wait ? DIM : TEXT);
+      lv_label_set_text(this->sel_name_, b);
+      lv_obj_set_style_text_color(this->sel_name_, lv_color_hex(wait ? DIM : TEXT), 0);
+      lv_obj_align(this->sel_name_, LV_ALIGN_CENTER, 0, (int) -mid);
+      continue;
+    }
+    float c = (a0 + a1) / 2;
+    set_wedge(this->slice_[i], a0, a1 - 1, r0, r1, fill);
+    lv_label_set_text(this->name_[i], b);
+    lv_obj_set_style_text_color(this->name_[i], lv_color_hex(wait ? DIM : TEXT), 0);
+    lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, mid), py(c, mid));
+    show(this->name_[i], true);
+  }
+  show(this->sel_name_, true);
+  show(this->sel_sub_, false);
+  show(this->hub_temp_, false);
+  show(this->hub_dot_, false);
+  show(this->hub_batt_, false);
+  lv_label_set_text(this->hub_name_, "Locked");
+  lv_obj_set_style_text_font(this->hub_name_, this->f_title_, 0);
+  if (wait)
+    snprintf(b, sizeof(b), "Wait %d s", seconds_left(this->pin_until_));
+  else
+    snprintf(b, sizeof(b), "%s", this->pin_bad_ ? "Wrong code" : "Enter code");
+  lv_label_set_text(this->hub_sub_, b);
+  for (int d = 0; d < 3; d++)
+    lv_obj_set_style_bg_opa(this->pin_dot_[d], d < (int) this->pin_.size() ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+  lv_label_set_text(this->hub_foot_, "‹ back");
 }
 
 void OrbitRemote::render_browse_() {
@@ -1489,6 +1807,13 @@ void OrbitRemote::render_browse_() {
         lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, mid - 22), py(c, mid - 22));
         show(this->name_[i], true);
       }
+      // locked: a padlock there instead
+      if (this->locked_(kind)) {
+        lv_label_set_text(this->name_[i], PADLOCK);
+        lv_obj_set_style_text_color(this->name_[i], lv_color_hex(MUTED), 0);
+        lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, mid - 22), py(c, mid - 22));
+        show(this->name_[i], true);
+      }
     }
     if (thing != nullptr) {
       // along the rim: how bright, how far open, how loud, how far the valve is open
@@ -1547,6 +1872,8 @@ void OrbitRemote::render_browse_() {
   if (n > 0) {
     std::string name = home ? this->rooms_[this->sel_].name : this->slot_name_(this->sel_);
     std::string sub = home ? this->room_sub_(this->sel_) : this->slot_sub_(this->sel_);
+    if (!home && this->locked_(this->slot_kind_(this->sel_)))
+      sub = std::string(PADLOCK) + " " + sub;
     lv_label_set_text(this->sel_name_, name.c_str());
     lv_label_set_text(this->sel_sub_, sub.c_str());
     uint32_t tc = on_col(sel_fill);
@@ -1615,6 +1942,10 @@ void OrbitRemote::render_browse_() {
     }
     lv_label_set_text(this->hub_foot_, "‹ back");
   }
+  if (!home && this->cooling_(LIGHT)) {
+    snprintf(b, sizeof(b), "Wait %d s", seconds_left(this->cool_until_));
+    lv_label_set_text(this->hub_sub_, b);
+  }
   lv_label_set_text(this->hub_name_, name.c_str());
   lv_obj_set_style_text_font(this->hub_name_, home && !this->rooms_.empty() ? this->f_clock_
                                               : name.size() > 10 ? this->f_name_ : this->f_title_, 0);
@@ -1675,7 +2006,10 @@ void OrbitRemote::render_adjust_() {
     set_wedge(this->now_, fa - 0.8f, fa + 0.8f, 136, 164, tc);
   }
 
-  lv_label_set_text(this->page_label_, PAGE_NAME[page]);
+  bool locked = this->locked_(k);
+  lv_label_set_text(this->page_label_, locked ? (std::string(PADLOCK) + " " + PAGE_NAME[page]).c_str() : PAGE_NAME[page]);
+  // without page dots: lower, clear of the arc
+  lv_obj_align(this->page_label_, LV_ALIGN_TOP_MID, 0, pages.size() > 1 ? 46 : 60);
   show(this->dots_, pages.size() > 1);
   for (int d = 0; d < 4; d++) {
     show(this->dot_page_[d], d < (int) pages.size());
@@ -1741,6 +2075,10 @@ void OrbitRemote::render_adjust_() {
     sub = "Unavailable";
   if (scene)
     this->render_scene_(sub);
+  if (this->cooling_(k)) {
+    snprintf(b, sizeof(b), "Wait %d s", seconds_left(this->cool_until_));
+    sub = b;
+  }
   lv_label_set_text(this->adj_sub_, sub.c_str());
   bool pill = heat && !sub.empty() && it->available;
   lv_obj_set_style_bg_opa(this->adj_sub_, pill ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -1780,7 +2118,8 @@ void OrbitRemote::render_adjust_() {
     lv_obj_align(this->btn_[bi], LV_ALIGN_CENTER, px(at[bi], r), py(at[bi], r));
     lv_obj_set_style_bg_color(this->btn_[bi], lv_color_hex(bt.on ? kc : BTN), 0);
     lv_label_set_text(this->btn_icon_[bi], bt.action == A_PLAY && bt.on ? I_PAUSE : ACTION_ICON[bt.action]);
-    lv_obj_set_style_text_color(this->btn_icon_[bi], lv_color_hex(bt.on ? BG : TEXT), 0);
+    bool off = locked && bt.action != A_MEMBERS;
+    lv_obj_set_style_text_color(this->btn_icon_[bi], lv_color_hex(bt.on ? BG : off ? 0x4A5665 : TEXT), 0);
   }
   if (scene && !this->scenes_[this->scene_sel_].set)
     lv_obj_set_style_text_color(this->btn_icon_[0], lv_color_hex(0x4A5665), 0);  // nothing to restore
@@ -1836,7 +2175,7 @@ void OrbitRemote::load_scenes_(int item) {
   this->scene_sel_ = 0;
   this->confirm_slot_ = -1;
   nvs_handle_t h;
-  bool open = nvs_open("homering", NVS_READONLY, &h) == ESP_OK;
+  bool open = nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK;
   for (int s = 0; s < SCENES; s++) {
     Scene &sc = this->scenes_[s];
     sc = Scene();
@@ -1909,7 +2248,7 @@ void OrbitRemote::save_scene_(int item, int slot) {
   }
   nvs_handle_t h;
   bool ok = false;
-  if (nvs_open("homering", NVS_READWRITE, &h) == ESP_OK) {
+  if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
     ok = nvs_set_blob(h, scene_key(this->items_[item].entity, slot).c_str(), text.data(), text.size()) == ESP_OK &&
          nvs_commit(h) == ESP_OK;
     nvs_close(h);
@@ -2024,7 +2363,7 @@ void OrbitRemote::clear_scene(const std::string &key) {
   if (key.size() > 15 || key.rfind("sc", 0) != 0)
     return;
   nvs_handle_t h;
-  if (nvs_open("homering", NVS_READWRITE, &h) != ESP_OK)
+  if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK)
     return;
   esp_err_t err = nvs_erase_key(h, key.c_str());
   if (err == ESP_OK)
@@ -2048,7 +2387,7 @@ void OrbitRemote::restore_scenes(const std::string &s) {
   if (copy.isNull())
     return;
   nvs_handle_t h;
-  if (nvs_open("homering", NVS_READWRITE, &h) != ESP_OK)
+  if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK)
     return;
   auto read = [&](const char *key, std::string &out) {
     size_t len = 0;
@@ -2178,6 +2517,8 @@ void OrbitRemote::render_scene_(std::string &sub) {
 }
 
 void OrbitRemote::dump_config() {
+  ESP_LOGCONFIG(TAG, "  Child lock: %s (kinds %u), cooldown %s", this->lock_on_ ? "on" : "off", this->lock_kinds_,
+                this->cooldown_ ? "on" : "off");
   ESP_LOGCONFIG(TAG, "Orbit Remote: %s", this->summary_.c_str());
   ESP_LOGCONFIG(TAG, "  Outside temperature: %s (%.1f)",
                 this->outside_entity_.empty() ? "not set in the script" : this->outside_entity_.c_str(), this->outside_);

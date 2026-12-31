@@ -157,8 +157,9 @@
     slot('light.kids_room_night_light', 2, T0 - 86400 * 90, ['light.kids_room_night_light|1|15|2|0|280|70']),
   ]);
   // the Orbit Remote integration's copy of the knob, as its websocket gives it to the card
+  let code = '123';   // the child lock's made-up code
   const knob = { entry_id: 'demo', node: 'orbit_remote', title: 'Orbit Remote', device_id: 'dev_knob', layout: null,
-    scenes: knobScenes, pending_clear: [], stay_awake: false, firmware: '2.1.1', firmware_latest: '2.1.1' };
+    scenes: knobScenes, pending_clear: [], stay_awake: false, lock: { on: true, kinds: ['b', 's', 'h'], cooldown: true, hours: null, has_code: true }, firmware: '2.1.1', firmware_latest: '2.1.1' };
 
   const SCENES = {
     'scene.evening': { 'light.living_room_ceiling': ['on', 40], 'light.living_room_floor_lamp': ['on', 60], 'light.kitchen_downlights': ['off'], 'light.office_desk_lamp': ['off'] },
@@ -184,7 +185,7 @@
     hass = {
       states: Object.assign({}, states), entities, devices, areas, floors,
       user: { name: 'Demo', is_admin: true }, language: 'en',
-      services: { esphome: { orbit_remote_set_rooms: {}, orbit_remote_try_vibration: {}, orbit_remote_clear_scene: {}, orbit_remote_set_scenes: {} } },
+      services: { esphome: { orbit_remote_set_rooms: {}, orbit_remote_try_vibration: {}, orbit_remote_clear_scene: {}, orbit_remote_set_scenes: {}, orbit_remote_set_lock: {} } },
       connection: {
         subscribeMessage(cb, msg) {
           if (msg.type !== 'orbit_remote/subscribe') return Promise.reject(new Error('unknown command'));
@@ -201,6 +202,13 @@
         }
         if (msg.type === 'orbit_remote/send') return Promise.resolve({ sent: awake });
         if (msg.type === 'orbit_remote/set_stay_awake') { knob.stay_awake = msg.on; publish(); return Promise.resolve({ sent: awake }); }
+        if (msg.type === 'orbit_remote/set_lock') {
+          if (msg.on && !msg.code && !knob.lock.has_code) return Promise.reject(new Error('Set a code first'));
+          for (const p of ['on', 'kinds', 'cooldown', 'hours']) if (p in msg) knob.lock[p] = msg[p];
+          if (msg.code) { knob.lock.has_code = true; code = msg.code; }
+          publish(); return Promise.resolve({ sent: awake });
+        }
+        if (msg.type === 'orbit_remote/check_code') return Promise.resolve({ ok: msg.code === code });
         if (msg.type === 'orbit_remote/clear_scene') {
           knob.scenes[msg.key] = ''; if (!awake) knob.pending_clear.push(msg.key); publish();
           return Promise.resolve({ sent: awake });

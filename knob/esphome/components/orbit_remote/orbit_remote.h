@@ -19,7 +19,7 @@ namespace esphome {
 namespace orbit_remote {
 
 enum Kind : uint8_t { LIGHT, BLIND, SPEAKER, HEAT, ALL_LIGHTS };
-enum Screen : uint8_t { HOME, ROOM, ADJUST };
+enum Screen : uint8_t { HOME, ROOM, ADJUST, PIN };
 // what the knob sets on the adjust screen; a light can have several, swiped between
 enum Page : uint8_t { P_BRI, P_CT, P_HUE, P_POS, P_VOL, P_TEMP, P_SCENE, P_TILT };
 // what a button in the gap at the bottom does
@@ -91,7 +91,10 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   void set_font_value(const lv_font_t *f) { this->f_value_ = f; }
   void set_font_icons(const lv_font_t *f) { this->f_icons_ = f; }
   void set_font_clock(const lv_font_t *f) { this->f_clock_ = f; }
-  void set_clock(time::RealTimeClock *c) { this->clock_ = c; }
+  void set_clock(time::RealTimeClock *c) {
+    this->clock_ = c;
+    c->add_on_time_sync_callback([this]() { this->time_synced_ = true; });
+  }
   void set_battery(sensor::Sensor *s) { this->battery_ = s; }
   void set_step_number(number::Number *n) { this->step_number_ = n; }
   void set_send_delay_number(number::Number *n) { this->send_delay_number_ = n; }
@@ -103,6 +106,9 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   void turn(int steps);
   void clear_scene(const std::string &key);         // from the editor: empties a slot here and in the copy
   void restore_scenes(const std::string &text);    // Home Assistant's copy of the scenes came in
+  /// The child lock: "v1|<on>|<kinds, a bit each>|<code>|<cooldown>", kept in flash for the next wake.
+  void set_lock(const std::string &text);
+  void relock();  // asks for the code again (the knob is left alone)
   /// "3 floors, 9 rooms, 31 things"
   const std::string &summary() const { return this->summary_; }
 
@@ -150,6 +156,18 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   std::string room_light_ids_(int room) const;
   void button_(Action action);
   void swipe_(int dir);
+
+  // ----- child lock and cooldown -----
+  bool load_lock_(const std::string &text);  // true if it changed anything
+  bool locked_(Kind k) const;
+  bool cooling_(Kind k) const;       // too many switches just now: lights and blinds wait
+  bool allowed_(Kind k, bool cooldown = true);  // may it be changed now? If not, asks for the code or buzzes
+  void note_switch_(Kind k);         // something was switched: counts towards the cooldown
+  void open_pin_();
+  void close_pin_();
+  void pin_digit_(int digit);
+  void render_pin_();
+  void pin_fonts_(bool pin);
 
   // ----- navigation -----
   void open_slot_(int slot);
@@ -221,6 +239,33 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   float anim_off_{0};       // degrees the ring is still drawn turned back
   uint32_t anim_last_{0};
 
+  // ----- child lock and cooldown -----
+  static const int BURST = 6;                      // this many switches...
+  static const uint32_t BURST_MS = 10000, COOL_MS = 15000;  // ...within this time, then a pause of that long
+  static const int PIN_TRIES = 3;                  // wrong codes before a pause
+  static const uint32_t PIN_WAIT_MS = 30000;
+  std::string lock_text_;      // the settings as in flash
+  bool lock_on_{false}, cooldown_{false}, unlocked_{false};
+  // the lock's hours, minutes since midnight; the same twice: all day
+  int lock_from_{0}, lock_to_{0};
+  bool lock_hours_{true};    // whether it is within them now
+  bool time_synced_{false};  // Home Assistant's time and time zone are here since the last start
+  uint32_t hours_checked_{0};
+  void check_hours_();
+  uint8_t lock_kinds_{0};      // a bit per Kind
+  std::string lock_code_;
+  std::string pin_;            // the digits so far
+  int pin_wrong_{0};
+  bool pin_bad_{false};        // the last code was wrong
+  uint32_t pin_until_{0};      // no codes until then
+  Screen pin_from_{HOME};      // where the code was asked for
+  int pin_sel_{0};
+  uint32_t switched_[BURST]{};  // when the last switches were
+  int switched_n_{0};
+  uint32_t cool_until_{0};
+  uint32_t wait_drawn_{0};
+  bool waiting_{false};
+
   bool built_{false};
   bool dirty_{true};
   uint32_t last_render_{0};
@@ -245,6 +290,8 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   lv_obj_t *vrow_{nullptr}, *prev_box_{nullptr}, *prev_[MAX_PREV]{}, *adj_date_{nullptr}, *slot_num_[3]{};
   lv_obj_t *centre_{nullptr}, *back_line_{nullptr}, *adj_name_{nullptr}, *adj_value_{nullptr}, *adj_unit_{nullptr},
       *adj_sub_{nullptr};
+  lv_obj_t *pin_row_{nullptr}, *pin_dot_[3]{}, *cool_arc_{nullptr};
+  bool pin_shown_{false};
   lv_obj_t *btn_[3]{}, *btn_icon_[3]{};
   Action btn_action_[3]{};
   lv_obj_t *pill_{nullptr}, *pill_bar_{nullptr}, *pill_text_{nullptr};

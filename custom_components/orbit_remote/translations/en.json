@@ -26,12 +26,31 @@
           "description": "The knob's name as in its action names. Empty: every knob."
         }
       }
+    },
+    "set_child_lock": {
+      "name": "Set the child lock",
+      "description": "Switches the knob's child lock on or off, for example at certain times. A sleeping knob gets it when it next connects. The code and what is locked are set in the Orbit Remote editor.",
+      "fields": {
+        "on": {
+          "name": "On",
+          "description": "On: what is locked asks for the code."
+        },
+        "knob": {
+          "name": "Knob",
+          "description": "The knob's name as in its action names. Empty: every knob."
+        }
+      }
     }
   },
   "issues": {
     "old_firmware": {
       "title": "Install the new firmware on {knob}",
       "description": "{knob} runs Orbit Remote firmware {installed}; this version of the integration comes with {firmware}. In ESPHome Builder, open the knob's device and click **Install** (wirelessly). Turn on **Never sleep** in the Orbit Remote editor first, so the knob is awake for it, and off again afterwards.\n\nThis notice goes away by itself once the knob runs the new firmware."
+    }
+  },
+  "exceptions": {
+    "no_code": {
+      "message": "Set a code for the child lock in the Orbit Remote editor first."
     }
   }
 }

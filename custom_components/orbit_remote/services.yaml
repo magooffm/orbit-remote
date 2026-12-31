@@ -4,3 +4,15 @@ send_rooms:
       example: orbit_remote
       selector:
         text:
+
+set_child_lock:
+  fields:
+    "on":
+      required: true
+      default: true
+      selector:
+        boolean:
+    knob:
+      example: orbit_remote
+      selector:
+        text:
