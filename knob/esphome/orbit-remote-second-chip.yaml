@@ -1,0 +1,39 @@
+# Orbit Remote: puts the board's second chip to sleep, for good
+#
+# The Waveshare ESP32-S3-Knob-Touch-LCD-1.8 has two processors. Orbit Remote runs on the ESP32-S3. The other
+# one, an ESP32 for Bluetooth audio, comes with Waveshare's own firmware and keeps running while the knob
+# sleeps, which empties the battery. The S3 cannot switch it off, so this replaces that firmware with one that
+# goes into deep sleep as soon as it starts. The knob does not use it for anything.
+#
+# Flash it once, over USB-C, with the plug turned over: the plug's orientation decides which chip it reaches.
+# See README.md.
+
+esphome:
+  name: orbit-remote-second-chip
+  friendly_name: Orbit Remote second chip
+  on_boot:
+    priority: -100
+    then:
+      - logger.log: "Going to sleep for good"
+      - delay: 1s
+      # no wake-up source: only power or a flashing tool starts it again
+      - lambda: esp_deep_sleep_start();
+  includes:
+    - <esp_sleep.h>
+
+esp32:
+  variant: ESP32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      # some of these chips have one core only
+      CONFIG_FREERTOS_UNICORE: "y"
+
+logger:
+
+# to check it over USB: this repeats for as long as the chip is awake, so silence means it sleeps
+interval:
+  - interval: 500ms
+    then:
+      - logger.log: "Still awake"

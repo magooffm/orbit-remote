@@ -32,6 +32,20 @@ Later updates: turn on Never sleep (the knob takes it when it next wakes, so tur
 
 **A knob that was called Home Ring before:** flashing it under the new name keeps its rooms and scenes. Home Assistant keeps its old entity ids (`home_ring_knob_…`); the integration finds the knob anyway. To rename them, rename the device in Home Assistant and let it rename the entities too.
 
+## Longer battery life: put the second chip to sleep
+
+The board has two processors. Orbit Remote runs on the ESP32-S3. The other one, an ESP32 for Bluetooth audio, comes with Waveshare's firmware and keeps running while the knob sleeps. On our board this emptied a 650 mAh battery in about 10 hours; with that chip asleep the battery lost about 0.1 V in 31 hours. The knob doesn't use the chip, and the S3 can't switch it off, so it gets a small firmware of its own that goes straight to sleep. You do this once.
+
+You lose Waveshare's Bluetooth audio, unless you put the backup from step 2 back.
+
+1. **Turn the USB-C plug over.** The plug's orientation decides which chip it reaches. Check with `esptool --port /dev/ttyUSB0 chip-id` (your port may have another name): it must say **ESP32**, not ESP32-S3. `esptool` comes with ESPHome.
+2. **Back up what is on it:** `esptool --port /dev/ttyUSB0 read-flash 0 0x400000 second-chip-backup.bin`, and keep that file.
+3. **Flash the sleep firmware:** `esphome run orbit-remote-second-chip.yaml --device /dev/ttyUSB0` with [orbit-remote-second-chip.yaml](orbit-remote-second-chip.yaml). It needs no Wi-Fi and no secrets.
+4. **Check the log:** it says "Going to sleep for good", and "Still awake" stops after about a second. Silence means it worked.
+5. Turn the plug back over to reach the knob's own chip again.
+
+To undo it: `esptool --port /dev/ttyUSB0 write-flash 0 second-chip-backup.bin`.
+
 # The hardware test build
 
 [orbit-remote-test.yaml](orbit-remote-test.yaml) was the first step: it checked that ESPHome drives the screen, touch, knob and vibration motor, and measured how fast the knob is usable after waking from deep sleep on battery, which decided that it stays on ESPHome. It needs the same secrets plus `knob_test_light`, one of your dimmable lights.
