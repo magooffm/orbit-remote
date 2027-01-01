@@ -72,15 +72,27 @@ Ideas for Orbit Remote (Home Ring until 1.7.3), roughly in the order they build 
 - **Looks:** a light look for the page around the knob; themes for the knob itself, chosen in the editor.
 - **Phone:** a layout for narrow screens, with touch turning.
 
+### New or changed things in Home Assistant
+
+Once you have your own layout, a new lamp doesn't reach the knob until you add it in the editor, a renamed entity id drops off the knob without a word, and so does a thing you remove.
+
+- **A notice in Home Assistant** (a repair notice, like the one for old firmware; no entities needed) when a light, blind, speaker or thermostat on the knob is renamed or removed, or a new one appears. One notice for everything, sent once things have settled: a new device often gets its room and name a little later, and a device that is only offline is not a removed one.
+- **One place to deal with it:** the notice leads to the editor, which opens with a "What's new" list.
+  - New: **Add** (already sorted into the matching room, with a short name) or **Not on the knob**, which is remembered, so it never asks again. **Add all** for several at once.
+  - Changed: a new entity id is followed by itself, keeping its place and its name on the knob. A changed name or room is offered, old → new, and never overwrites a name you gave it.
+  - Removed: **Remove**, or **Replace with…** for a swapped device, which takes over its place and name.
+- **The knob gets it** straight away when awake, otherwise when it next wakes.
+- To decide: which changes deserve a notice and which only show in the editor; whether saved scenes follow a renamed or replaced light.
+
 ### Knob: a smoother ring
 
-Built, not yet measured on a real knob. It drew about 10 frames a second while turning: LVGL spent about 2 ms on each of the ring's 20–30 arcs, and a click was only felt once the frame was done.
+Built and measured on a real knob: about 32 frames a second while the ring turns, and up to 58 when only part of the screen changes. It was about 10: LVGL spent about 2 ms on each of the ring's 20–30 arcs, and a click was only felt once the frame was done.
 
 - **The ring is drawn by our own code** (`ring_painter.cpp`): each pixel's angle and distance from the centre are worked out once at start-up, and each frame is coloured from a small table. Its names and icons are drawn once and reused. LVGL only does the centre, the values and the buttons.
 - **Only what changed is redrawn:** 5–15 % of the screen when changing a value.
 - **Vibration runs on its own**, so a click is felt at once even while a frame is being drawn.
-- **To check on the knob:** frame times (in the log at DEBUG), free internal RAM, no visible stripes while turning.
-- **If that is not enough:** draw on the second CPU core.
+- **The program runs from PSRAM** instead of flash, with a 32 KB instruction cache: 28 ms a frame instead of 54. It takes about 17 KB more internal RAM; waking is still fine in use.
+- **If more is ever needed:** draw on the second CPU core.
 
 ### Knob: panels of settings
 

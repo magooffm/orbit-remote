@@ -52,9 +52,13 @@ esp32:
     type: esp-idf
     advanced:
       compiler_optimization: PERF   # for speed, not size: there is plenty of flash
+      # copies the program to PSRAM at start-up, as reading it from flash is several times slower
+      execute_from_psram: true
     sdkconfig_options:
       CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
       CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+      # drawing jumps through a lot of code
+      CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB: "y"
 
 psram:
   mode: octal
