@@ -50,6 +50,8 @@ esp32:
   cpu_frequency: 240MHz
   framework:
     type: esp-idf
+    advanced:
+      compiler_optimization: PERF   # for speed, not size: there is plenty of flash
     sdkconfig_options:
       CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
       CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
@@ -68,6 +70,10 @@ external_components:
 
 logger:
   level: DEBUG
+  logs:
+    # one or more lines per knob step
+    drv2605: INFO
+    light: INFO
 
 json:
 
@@ -154,6 +160,7 @@ i2c:
   sda: 11
   scl: 12
   scan: false
+  frequency: 400kHz   # the default, 50 kHz, keeps the vibration and touch chips waiting
 
 display:
   - platform: mipi_spi
@@ -214,7 +221,7 @@ knob_encoder:
     allow_other_uses: true
   on_turn:
     - script.execute: idle_timer
-    - lambda: id(ring).turn(steps);
+    - lambda: id(ring).turn(steps, true);
 
 sensor:
   - platform: adc
@@ -398,9 +405,12 @@ lvgl:
   displays: [main_display]
   touchscreens: [touch]
   bg_color: 0x0A0F16
+  # an eighth of the screen at a time fits the fast internal memory; a whole one would be in the slower PSRAM
+  buffer_size: 12%
 
 orbit_remote:
   id: ring
+  knob: knob
   font_small: f_small
   font_text: f_text
   font_name: f_name
@@ -452,9 +462,16 @@ script:
   - id: idle_timer
     mode: restart
     then:
-      - light.turn_on:
-          id: back_light
-          brightness: 80%
+      # only when it is dimmed: each command is also reported to Home Assistant, on every knob step
+      - if:
+          condition:
+            lambda: |-
+              auto &now = id(back_light).remote_values;
+              return !now.is_on() || now.get_brightness() < 0.79f;
+          then:
+            - light.turn_on:
+                id: back_light
+                brightness: 80%
       - delay: !lambda return (uint32_t) (id(dim_after).state * 1000);
       - light.turn_on:
           id: back_light

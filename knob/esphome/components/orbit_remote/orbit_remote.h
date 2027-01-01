@@ -1,11 +1,16 @@
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 #include <lvgl.h>
+#include "ring_painter.h"
+#include "esphome/components/knob_encoder/knob_encoder.h"
 #include "esphome/components/api/custom_api_device.h"
 #include "esphome/components/number/number.h"
 #include "esphome/components/sensor/sensor.h"
@@ -98,12 +103,15 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   void set_battery(sensor::Sensor *s) { this->battery_ = s; }
   void set_step_number(number::Number *n) { this->step_number_ = n; }
   void set_send_delay_number(number::Number *n) { this->send_delay_number_ = n; }
+  /// The knob, so a click can be felt at once and not only after the picture being drawn is done.
+  void set_knob(knob_encoder::KnobEncoder *k) { this->knob_ = k; }
+  /// Runs in its own task (see feedback_task_): only play a vibration in it.
   template<typename F> void add_on_feedback_callback(F &&cb) { this->feedback_.add(std::forward<F>(cb)); }
 
   /// The room list: "v1|" then JSON (see the Home Assistant script). Returns false if it can't be read.
   bool set_rooms(const std::string &text);
-  /// Knob steps since the last call, + clockwise.
-  void turn(int steps);
+  /// Knob steps since the last call, + clockwise. `felt`: they came from the knob, which has vibrated already.
+  void turn(int steps, bool felt = false);
   void clear_scene(const std::string &key);         // from the editor: empties a slot here and in the copy
   void restore_scenes(const std::string &text);    // Home Assistant's copy of the scenes came in
   /// The child lock: "v1|<on>|<kinds, a bit each>|<code>|<cooldown>", kept in flash for the next wake.
@@ -167,12 +175,23 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   void close_pin_();
   void pin_digit_(int digit);
   void render_pin_();
-  void pin_fonts_(bool pin);
 
   // ----- navigation -----
   void open_slot_(int slot);
   void back_();
-  void feedback_kind_(int kind) { this->feedback_.call(kind); }
+  void turn_(int steps);
+
+  // ----- vibration -----
+  // It has its own task: talking to its chip takes a moment, and the main loop is busy while it draws.
+  void feedback_kind_(int kind);
+  static void feedback_task_(void *arg);
+  static void on_step_(void *arg, int dir);  // from the knob's sampler, on each click
+  void expect_();  // works out what the next click either way will feel like
+  knob_encoder::KnobEncoder *knob_{nullptr};
+  QueueHandle_t feedback_queue_{nullptr};
+  std::atomic<int8_t> expected_[2]{-1, -1};  // clockwise, anticlockwise; -1 nothing
+  std::atomic<int8_t> felt_kind_{-1};        // what the last click felt like
+  bool turning_felt_{false};
 
   // ----- drawing -----
   void build_();
@@ -187,6 +206,17 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   static void on_gesture_(lv_event_t *e);
   static void on_button_click_(lv_event_t *e);
   static void on_refr_(lv_event_t *e);
+  static void on_canvas_(lv_event_t *e);
+  void paint_();
+  RingPainter painter_;
+  const RingPainter::Stencil *stencil_(const std::string &text, const lv_font_t *font, int width);
+  void put_(const std::string &text, const lv_font_t *font, int width, int x, int y, uint32_t colour,
+            uint8_t opacity = 32);
+  std::map<std::string, RingPainter::Stencil> stencils_;
+  HighFrequencyLoopRequester fast_;  // while the knob is in use: draw as soon as there is something to draw
+  bool fast_on_{false};
+  uint32_t last_used_{0};
+  uint32_t paint_sum_{0};
   uint32_t refr_start_{0}, refr_sum_{0}, refr_max_{0}, refr_n_{0}, refr_log_{0}, flush_start_{0}, flush_sum_{0};
 
   const lv_font_t *f_small_{nullptr}, *f_text_{nullptr}, *f_name_{nullptr}, *f_title_{nullptr}, *f_value_{nullptr},
@@ -275,23 +305,19 @@ class OrbitRemote : public Component, public api::CustomAPIDevice {
   static const int SEGMENTS = 27;
   lv_obj_t *scr_{nullptr};
   lv_obj_t *browse_{nullptr}, *adjust_{nullptr};
-  lv_obj_t *outline_{nullptr};
-  lv_obj_t *slice_[MAX_SLICES]{}, *band_[MAX_SLICES]{}, *icon_[MAX_SLICES]{}, *name_[MAX_SLICES]{};
-  lv_obj_t *dot_[MAX_SLICES][3]{};
-  lv_obj_t *level_[MAX_SLICES]{};  // a thing's brightness, position, volume or valve, along the rim  // a room's lights on, speaker playing, heating on
+  lv_obj_t *canvas_{nullptr};  // everything round, drawn by painter_
+  lv_obj_t *stencil_label_{nullptr}, *stencil_canvas_{nullptr};  // never shown, for stencil_
   static const int NAME_W = 70;
-  lv_obj_t *pointer_{nullptr}, *sel_name_{nullptr}, *sel_sub_{nullptr}, *sel_slice_{nullptr};
   lv_obj_t *hub_{nullptr}, *hub_name_{nullptr}, *hub_temp_{nullptr}, *hub_sub_{nullptr}, *hub_dot_{nullptr},
       *hub_foot_{nullptr}, *hub_batt_{nullptr};
-  lv_obj_t *seg_[SEGMENTS]{};
-  lv_obj_t *track_{nullptr}, *now_bg_{nullptr}, *now_{nullptr}, *page_label_{nullptr};
+  lv_obj_t *page_label_{nullptr};
   lv_obj_t *dots_{nullptr}, *dot_page_[4]{};
   static const int MAX_PREV = 12;
   lv_obj_t *vrow_{nullptr}, *prev_box_{nullptr}, *prev_[MAX_PREV]{}, *adj_date_{nullptr}, *slot_num_[3]{};
+  std::vector<uint32_t> prev_shown_;  // the colours in prev_
   lv_obj_t *centre_{nullptr}, *back_line_{nullptr}, *adj_name_{nullptr}, *adj_value_{nullptr}, *adj_unit_{nullptr},
       *adj_sub_{nullptr};
-  lv_obj_t *pin_row_{nullptr}, *pin_dot_[3]{}, *cool_arc_{nullptr};
-  bool pin_shown_{false};
+  lv_obj_t *pin_row_{nullptr}, *pin_dot_[3]{};
   lv_obj_t *btn_[3]{}, *btn_icon_[3]{};
   Action btn_action_[3]{};
   lv_obj_t *pill_{nullptr}, *pill_bar_{nullptr}, *pill_text_{nullptr};

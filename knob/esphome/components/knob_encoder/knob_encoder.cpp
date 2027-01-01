@@ -1,4 +1,5 @@
 #include "knob_encoder.h"
+#include "esphome/core/application.h"
 #include "esphome/core/log.h"
 
 namespace esphome {
@@ -60,6 +61,10 @@ void KnobEncoder::channel_(KnobChannel &ch, bool high, char pin, int8_t dir, uin
     return;
   }
   this->steps_.fetch_add(dir, std::memory_order_relaxed);
+  auto *hook = this->hook_.load(std::memory_order_acquire);
+  if (hook != nullptr)
+    hook(this->hook_arg_, dir);
+  App.wake_loop_threadsafe();  // do not wait for the main loop's next turn
   this->last_dir_ = dir;
   this->last_step_ms_ = now;
   this->note_(pin, 0, ch.low_ms, now);

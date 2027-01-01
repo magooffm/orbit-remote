@@ -32,6 +32,11 @@ class KnobEncoder : public Component {
   void set_min_low_ms(uint32_t ms) { this->min_low_ms_ = ms; }
   void set_reversal_lockout_ms(uint32_t ms) { this->reversal_lockout_ms_ = ms; }
   void set_log_pulses(bool on) { this->log_pulses_ = on; }
+  /// Called on each click straight from the sampler, not the main loop: it must be quick. dir is 1 or -1.
+  void set_step_hook(void (*hook)(void *, int), void *arg) {
+    this->hook_arg_ = arg;
+    this->hook_.store(hook, std::memory_order_release);
+  }
   template<typename F> void add_on_turn_callback(F &&callback) { this->on_turn_callback_.add(std::forward<F>(callback)); }
 
   void setup() override;
@@ -55,6 +60,8 @@ class KnobEncoder : public Component {
 
   // written by the sampler (esp_timer task), read by loop()
   KnobChannel a_, b_;
+  std::atomic<void (*)(void *, int)> hook_{nullptr};
+  void *hook_arg_{nullptr};
   std::atomic<int32_t> steps_{0};  // net steps since loop() last read them (+ clockwise)
   uint32_t last_step_ms_{0};
   int8_t last_dir_{0};

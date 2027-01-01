@@ -20,7 +20,7 @@ static const char *const NVS_NS = "homering";
 // ---------- colours (as in the mockups) ----------
 
 static const uint32_t BG = 0x0A0F16, WEDGE = 0x121A26, TEXT = 0xEEF4F9, MUTED = 0xA7B2BE, DIM = 0x8A97A6,
-                      HUB = 0x0E151F, TRACK = 0x1B2533, BTN = 0x18222F;
+                      HUB = 0x0E151F, HUB_EDGE = 0x232B35, TRACK = 0x1B2533, BTN = 0x18222F;
 static const uint32_t KIND_COLOUR[] = {0xFFB638, 0x4BC0E0, 0x39D98A, 0xFF7A45, 0xFFB638};
 static const uint32_t FLOOR_HUES[] = {0x5B8DEF, 0xA77CF2, 0x2FB8A6, 0xE0A040, 0xD98AC0, 0x8A97A6};
 
@@ -30,6 +30,8 @@ static const char *const ACTION_ICON[] = {"\U000F0425", "\U000F1255", "\U000F014
                                           "\U000F0140", "\U000F04AE", "\U000F040A", "\U000F04AD",
                                           "\U000F099B", "\U000F0193"};
 static const char *const I_PAUSE = "\U000F03E4", *const I_POINTER = "\U000F035D";
+static const uint8_t NAME_OPACITY = 26;  // of 32
+static const int POINTER_Y = -175;       // its middle, from the middle of the screen
 static const char *const PADLOCK = "\U000F033E";  // in the small text font
 static const char *const PAGE_NAME[] = {"BRIGHTNESS", "WARM / COOL", "COLOUR", "POSITION", "VOLUME",
                                         "TEMPERATURE", "SCENES", "TILT"};
@@ -77,6 +79,42 @@ static void show(lv_obj_t *o, bool on) {
     lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
   else
     lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+// LVGL redraws a thing each time it is set, also to what it already is: only pass on real changes
+static void set_text(lv_obj_t *label, const char *text) {
+  // a label that is cut short does not give its text back as it was set, so a hash of it is kept with the label
+  uint32_t h = fnv1_hash(text);
+  if (lv_obj_get_user_data(label) == (void *) (uintptr_t) h)
+    return;
+  lv_obj_set_user_data(label, (void *) (uintptr_t) h);
+  lv_label_set_text(label, text);
+}
+static void set_text_colour(lv_obj_t *o, uint32_t c) {
+  if (!lv_color_eq(lv_obj_get_style_text_color(o, LV_PART_MAIN), lv_color_hex(c)))
+    lv_obj_set_style_text_color(o, lv_color_hex(c), 0);
+}
+static void set_bg_colour(lv_obj_t *o, uint32_t c) {
+  if (!lv_color_eq(lv_obj_get_style_bg_color(o, LV_PART_MAIN), lv_color_hex(c)))
+    lv_obj_set_style_bg_color(o, lv_color_hex(c), 0);
+}
+static void set_bg_opa(lv_obj_t *o, lv_opa_t opa) {
+  if (lv_obj_get_style_bg_opa(o, LV_PART_MAIN) != opa)
+    lv_obj_set_style_bg_opa(o, opa, 0);
+}
+static void set_border(lv_obj_t *o, uint32_t c, int width) {
+  if (!lv_color_eq(lv_obj_get_style_border_color(o, LV_PART_MAIN), lv_color_hex(c)))
+    lv_obj_set_style_border_color(o, lv_color_hex(c), 0);
+  if (lv_obj_get_style_border_width(o, LV_PART_MAIN) != width)
+    lv_obj_set_style_border_width(o, width, 0);
+}
+static void set_font(lv_obj_t *o, const lv_font_t *f) {
+  if (lv_obj_get_style_text_font(o, LV_PART_MAIN) != f)
+    lv_obj_set_style_text_font(o, f, 0);
+}
+static void place(lv_obj_t *o, lv_align_t align, int x, int y) {
+  if (lv_obj_get_style_align(o, LV_PART_MAIN) != align || lv_obj_get_style_x(o, LV_PART_MAIN) != x ||
+      lv_obj_get_style_y(o, LV_PART_MAIN) != y)
+    lv_obj_align(o, align, x, y);
 }
 static float rad(float deg) { return deg * (float) M_PI / 180.0f; }
 // angle 0 at 12 o'clock, clockwise; offsets from the screen centre
@@ -938,7 +976,69 @@ void OrbitRemote::swipe_(int dir) {
 
 // ---------- the knob and taps ----------
 
-void OrbitRemote::turn(int steps) {
+void OrbitRemote::feedback_kind_(int kind) {
+  // a click of the knob was felt when it happened; only a different outcome (the end was reached) is still news
+  if (this->turning_felt_ && (kind == 0 || kind == this->felt_kind_.load(std::memory_order_relaxed)))
+    return;
+  this->last_used_ = millis();
+  int8_t k = kind;
+  if (this->feedback_queue_ != nullptr)
+    xQueueSend(this->feedback_queue_, &k, 0);
+}
+
+void OrbitRemote::feedback_task_(void *arg) {
+  auto *self = static_cast<OrbitRemote *>(arg);
+  int8_t kind;
+  while (true) {
+    if (xQueueReceive(self->feedback_queue_, &kind, portMAX_DELAY) == pdTRUE)
+      self->feedback_.call(kind);
+  }
+}
+
+void OrbitRemote::on_step_(void *arg, int dir) {
+  auto *self = static_cast<OrbitRemote *>(arg);
+  int8_t kind = self->expected_[dir > 0 ? 0 : 1].load(std::memory_order_relaxed);
+  self->felt_kind_.store(kind, std::memory_order_relaxed);
+  if (kind >= 0)
+    xQueueSend(self->feedback_queue_, &kind, 0);
+}
+
+void OrbitRemote::expect_() {
+  int8_t kind[2] = {0, 0};
+  if (this->rooms_.empty()) {
+    kind[0] = kind[1] = -1;
+  } else if (this->screen_ != ADJUST) {
+    if (this->slot_count_() == 0)
+      kind[0] = kind[1] = -1;
+  } else {
+    Page page = this->page_kind_();
+    Kind k = this->slot_kind_(this->slot_);
+    if (page != P_SCENE && (this->locked_(k) || this->cooling_(k))) {
+      kind[0] = kind[1] = 1;
+    } else if (page == P_SCENE) {
+      kind[0] = this->scene_sel_ >= SCENES - 1;
+      kind[1] = this->scene_sel_ <= 0;
+    } else if (page != P_HUE) {
+      // the slowest step; if a fast one gets to the end, turn_() still says so
+      float pct = this->step_number_ ? std::max(1.0f, this->step_number_->state) : 2.0f;
+      float step = page == P_TEMP ? 0.5f : page == P_CT ? 50.0f : pct;
+      kind[0] = this->adj_ + step >= this->vmax_();
+      kind[1] = this->adj_ - step <= this->vmin_();
+    }
+  }
+  this->expected_[0].store(kind[0], std::memory_order_relaxed);
+  this->expected_[1].store(kind[1], std::memory_order_relaxed);
+}
+
+void OrbitRemote::turn(int steps, bool felt) {
+  this->last_used_ = millis();
+  this->turning_felt_ = felt && this->knob_ != nullptr;
+  this->turn_(steps);
+  this->turning_felt_ = false;
+  this->expect_();
+}
+
+void OrbitRemote::turn_(int steps) {
   if (steps == 0 || this->rooms_.empty())
     return;
   if (this->screen_ == ADJUST && this->page_kind_() != P_SCENE && !this->allowed_(this->slot_kind_(this->slot_)))
@@ -1313,6 +1413,16 @@ void OrbitRemote::setup() {
     }
     nvs_close(h);
   }
+  // the vibration's task, above the main loop's priority so a click is felt while a picture is being drawn
+  this->feedback_queue_ = xQueueCreate(8, sizeof(int8_t));
+  if (this->feedback_queue_ == nullptr ||
+      xTaskCreate(feedback_task_, "vibration", 4096, this, 5, nullptr) != pdPASS) {
+    ESP_LOGE(TAG, "Could not start the vibration's task");
+    this->mark_failed();
+    return;
+  }
+  if (this->knob_ != nullptr)
+    this->knob_->set_step_hook(on_step_, this);
   this->build_();
 }
 
@@ -1337,11 +1447,13 @@ void OrbitRemote::on_refr_(lv_event_t *e) {
   self->refr_max_ = std::max(self->refr_max_, us);
   self->refr_n_++;
   if (millis() - self->refr_log_ >= 1000) {
-    ESP_LOGV(TAG, "Drew %u frames in the last second: %.1f ms each (%.1f ms sending), longest %.1f ms",
-             (unsigned) self->refr_n_, self->refr_sum_ / 1000.0f / self->refr_n_,
-             self->flush_sum_ / 1000.0f / self->refr_n_, self->refr_max_ / 1000.0f);
+    if (self->refr_n_ >= 5)
+      ESP_LOGD(TAG, "Drew %u frames in %.1f s: %.1f ms each (%.1f ring, %.1f sending), longest %.1f ms",
+               (unsigned) self->refr_n_, (millis() - self->refr_log_) / 1000.0f,
+               self->refr_sum_ / 1000.0f / self->refr_n_, self->paint_sum_ / 1000.0f / self->refr_n_,
+               self->flush_sum_ / 1000.0f / self->refr_n_, self->refr_max_ / 1000.0f);
     self->refr_log_ = millis();
-    self->refr_n_ = self->refr_sum_ = self->refr_max_ = self->flush_sum_ = 0;
+    self->refr_n_ = self->refr_sum_ = self->refr_max_ = self->flush_sum_ = self->paint_sum_ = 0;
   }
 }
 
@@ -1369,52 +1481,32 @@ void OrbitRemote::build_() {
   lv_obj_set_style_bg_opa(this->scr_, LV_OPA_COVER, 0);
   lv_obj_remove_flag(this->scr_, LV_OBJ_FLAG_SCROLLABLE);
 
+  // everything round lies below the texts and buttons, and is drawn by the painter
+  if (!this->painter_.setup(ps_alloc)) {
+    ESP_LOGE(TAG, "Not enough memory to draw the ring");
+    this->mark_failed();
+    return;
+  }
+  this->canvas_ = make_box(this->scr_);
+  lv_obj_set_size(this->canvas_, 360, 360);
+  lv_obj_add_event_cb(this->canvas_, on_canvas_, LV_EVENT_COVER_CHECK, this);
+  lv_obj_add_event_cb(this->canvas_, on_canvas_, LV_EVENT_DRAW_MAIN, this);
+
   // ----- browse: the ring of rooms, of a room's things, or of a group's lights -----
   this->browse_ = make_box(this->scr_);
   lv_obj_set_size(this->browse_, 360, 360);
   lv_obj_add_flag(this->browse_, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(this->browse_, on_browse_click_, LV_EVENT_CLICKED, this);
-  for (int i = 0; i < MAX_SLICES; i++) {
-    this->band_[i] = make_wedge(this->browse_);
-    this->slice_[i] = make_wedge(this->browse_);
-  }
-  // the selected slice and its outline are drawn above the others, so no neighbour covers the outline
-  this->outline_ = make_wedge(this->browse_);
-  this->sel_slice_ = make_wedge(this->browse_);
-  for (int i = 0; i < MAX_SLICES; i++)
-    this->level_[i] = make_wedge(this->browse_);
-  for (int i = 0; i < MAX_SLICES; i++) {
-    this->icon_[i] = make_label(this->browse_, this->f_icons_, TEXT);
-    show(this->icon_[i], false);
-    for (int d = 0; d < 3; d++) {
-      this->dot_[i][d] = make_round(this->browse_, 8, d == 0 ? KIND_COLOUR[LIGHT] : d == 1 ? KIND_COLOUR[SPEAKER]
-                                                                                         : KIND_COLOUR[HEAT]);
-      lv_obj_set_style_border_color(this->dot_[i][d], lv_color_hex(BG), 0);
-      lv_obj_set_style_border_width(this->dot_[i][d], 1, 0);
-      show(this->dot_[i][d], false);
-    }
-    // a room's name along its slice
-    this->name_[i] = make_label(this->browse_, this->f_small_, TEXT);
-    lv_obj_set_width(this->name_[i], NAME_W);
-    lv_label_set_long_mode(this->name_[i], LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_style_text_opa(this->name_[i], LV_OPA_80, 0);
-    show(this->name_[i], false);
-  }
-  this->pointer_ = make_label(this->browse_, this->f_icons_, TEXT);
-  lv_label_set_text(this->pointer_, I_POINTER);
-  lv_obj_align(this->pointer_, LV_ALIGN_TOP_MID, 0, -6);
-  this->sel_name_ = make_label(this->browse_, this->f_name_, TEXT);
-  lv_obj_set_width(this->sel_name_, 150);
-  lv_label_set_long_mode(this->sel_name_, LV_LABEL_LONG_MODE_DOTS);
-  this->sel_sub_ = make_label(this->browse_, this->f_small_, TEXT);
-  lv_obj_set_width(this->sel_sub_, 150);
-  lv_label_set_long_mode(this->sel_sub_, LV_LABEL_LONG_MODE_DOTS);
+  // its texts and icons move with the ring, so the painter draws them too, from stencils made with these two
+  this->stencil_label_ = make_label(this->scr_, this->f_small_, 0xFFFFFF);
+  show(this->stencil_label_, false);
+  this->stencil_canvas_ = lv_canvas_create(this->scr_);
+  show(this->stencil_canvas_, false);
 
   // the hub: what is shown, and the way back
   this->hub_ = make_round(this->browse_, 140, HUB);
   lv_obj_align(this->hub_, LV_ALIGN_CENTER, 0, 0);
-  lv_obj_set_style_border_color(this->hub_, lv_color_hex(0x232B35), 0);
-  lv_obj_set_style_border_width(this->hub_, 1, 0);
+  lv_obj_set_style_bg_opa(this->hub_, LV_OPA_TRANSP, 0);  // the painter draws it; this one takes the taps
   lv_obj_add_flag(this->hub_, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(this->hub_, on_back_click_, LV_EVENT_CLICKED, this);
   lv_obj_set_flex_flow(this->hub_, LV_FLEX_FLOW_COLUMN);
@@ -1457,34 +1549,6 @@ void OrbitRemote::build_() {
   lv_obj_add_event_cb(this->adjust_, on_gesture_, LV_EVENT_GESTURE, this);
   show(this->adjust_, false);
 
-  // warm / cool and colour: the arc is drawn in its colours, in short pieces
-  for (int s = 0; s < SEGMENTS; s++)
-    this->seg_[s] = make_wedge(this->adjust_);
-
-  this->track_ = lv_arc_create(this->adjust_);
-  lv_obj_remove_style_all(this->track_);
-  lv_obj_remove_flag(this->track_, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_flag(this->track_, LV_OBJ_FLAG_GESTURE_BUBBLE);
-  lv_obj_set_size(this->track_, 316, 316);
-  lv_obj_align(this->track_, LV_ALIGN_CENTER, 0, 0);
-  lv_arc_set_bg_angles(this->track_, 135, 45);
-  lv_arc_set_range(this->track_, 0, 1000);
-  for (lv_part_t part : {LV_PART_MAIN, LV_PART_INDICATOR}) {
-    lv_obj_set_style_arc_width(this->track_, 16, part);
-    lv_obj_set_style_arc_rounded(this->track_, true, part);
-  }
-  lv_obj_set_style_arc_color(this->track_, lv_color_hex(TRACK), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(this->track_, lv_color_hex(TEXT), LV_PART_KNOB);
-  lv_obj_set_style_bg_opa(this->track_, LV_OPA_COVER, LV_PART_KNOB);
-  lv_obj_set_style_radius(this->track_, LV_RADIUS_CIRCLE, LV_PART_KNOB);
-  lv_obj_set_style_border_color(this->track_, lv_color_hex(BG), LV_PART_KNOB);
-  lv_obj_set_style_border_width(this->track_, 3, LV_PART_KNOB);
-  lv_obj_set_style_pad_all(this->track_, 3, LV_PART_KNOB);
-
-  // heating: a mark across the arc where the room's temperature is (a thin wedge, edged in the background)
-  this->now_bg_ = make_wedge(this->adjust_);
-  this->now_ = make_wedge(this->adjust_);
-
   this->page_label_ = make_label(this->adjust_, this->f_small_, MUTED);
   lv_obj_set_style_text_letter_space(this->page_label_, 1, 0);
   lv_obj_align(this->page_label_, LV_ALIGN_TOP_MID, 0, 46);
@@ -1504,8 +1568,7 @@ void OrbitRemote::build_() {
 
   this->centre_ = make_round(this->adjust_, 176, HUB);
   lv_obj_align(this->centre_, LV_ALIGN_CENTER, 0, 0);
-  lv_obj_set_style_border_color(this->centre_, lv_color_hex(0x232B35), 0);
-  lv_obj_set_style_border_width(this->centre_, 1, 0);
+  lv_obj_set_style_bg_opa(this->centre_, LV_OPA_TRANSP, 0);  // the painter draws it; this one takes the taps
   lv_obj_add_flag(this->centre_, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(this->centre_, on_back_click_, LV_EVENT_CLICKED, this);
   lv_obj_set_flex_flow(this->centre_, LV_FLEX_FLOW_COLUMN);
@@ -1565,21 +1628,6 @@ void OrbitRemote::build_() {
   this->pill_text_ = make_label(this->pill_, this->f_text_, TEXT);
   lv_obj_center(this->pill_text_);
 
-  // the cooldown: a thin ring at the edge that runs out
-  this->cool_arc_ = lv_arc_create(this->scr_);
-  lv_obj_remove_style_all(this->cool_arc_);
-  lv_obj_remove_flag(this->cool_arc_, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(this->cool_arc_, 358, 358);
-  lv_obj_align(this->cool_arc_, LV_ALIGN_CENTER, 0, 0);
-  lv_arc_set_rotation(this->cool_arc_, 270);
-  lv_arc_set_bg_angles(this->cool_arc_, 0, 360);
-  lv_arc_set_range(this->cool_arc_, 0, 1000);
-  lv_obj_set_style_arc_opa(this->cool_arc_, LV_OPA_TRANSP, LV_PART_MAIN);
-  lv_obj_set_style_arc_width(this->cool_arc_, 6, LV_PART_MAIN);
-  lv_obj_set_style_arc_width(this->cool_arc_, 6, LV_PART_INDICATOR);
-  lv_obj_set_style_arc_color(this->cool_arc_, lv_color_hex(KIND_COLOUR[LIGHT]), LV_PART_INDICATOR);
-  show(this->cool_arc_, false);
-
   // how long the display takes to draw a frame, logged while it is busy (for tuning the glide)
   lv_display_t *disp = lv_display_get_default();
   lv_display_add_event_cb(disp, on_refr_, LV_EVENT_REFR_START, this);
@@ -1590,6 +1638,105 @@ void OrbitRemote::build_() {
   lv_screen_load(this->scr_);
   this->built_ = true;
   this->dirty_ = true;
+}
+
+void OrbitRemote::on_canvas_(lv_event_t *e) {
+  auto *self = static_cast<OrbitRemote *>(lv_event_get_user_data(e));
+  if (lv_event_get_code(e) == LV_EVENT_COVER_CHECK) {
+    // it fills the whole screen, so LVGL starts here and draws nothing below; that also means nothing of LVGL's
+    // is still waiting to be drawn when the painter writes into the picture
+    lv_event_set_cover_res(e, LV_COVER_RES_COVER);
+    return;
+  }
+  lv_layer_t *layer = lv_event_get_layer(e);
+  const lv_area_t &clip = layer->_clip_area, &buf = layer->buf_area;
+  lv_area_t a = {std::max(clip.x1, buf.x1), std::max(clip.y1, buf.y1), std::min(clip.x2, buf.x2),
+                 std::min(clip.y2, buf.y2)};
+  if (layer->draw_buf == nullptr || a.x1 > a.x2 || a.y1 > a.y2)
+    return;
+  uint32_t start = micros();
+  auto *px = (uint16_t *) lv_draw_layer_go_to_xy(layer, a.x1 - layer->buf_area.x1, a.y1 - layer->buf_area.y1);
+  self->painter_.draw(px, layer->draw_buf->header.stride / 2, a.x1, a.y1, a.x2, a.y2,
+                      layer->color_format == LV_COLOR_FORMAT_RGB565_SWAPPED);
+  self->paint_sum_ += micros() - start;
+}
+
+// A text as the painter needs it. LVGL draws it once, white on black, and it is kept.
+const RingPainter::Stencil *OrbitRemote::stencil_(const std::string &text, const lv_font_t *font, int width) {
+  std::string key = std::to_string((uintptr_t) font) + "/" + std::to_string(width) + "/" + text;
+  auto known = this->stencils_.find(key);
+  if (known != this->stencils_.end())
+    return &known->second;
+  RingPainter::Stencil &out = this->stencils_[key];
+  out = {0, 0, 0, 0, nullptr};
+  lv_obj_t *label = this->stencil_label_;
+  lv_obj_set_width(label, width);
+  lv_obj_set_style_text_font(label, font, 0);
+  lv_label_set_text(label, text.c_str());
+  lv_obj_update_layout(label);
+  const int w = width, h = lv_obj_get_height(label);
+  lv_draw_buf_t *buf = w > 0 && h > 0 ? lv_draw_buf_create(w, h, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO) : nullptr;
+  if (buf == nullptr)
+    return &out;
+  lv_canvas_set_draw_buf(this->stencil_canvas_, buf);
+  lv_canvas_fill_bg(this->stencil_canvas_, lv_color_black(), LV_OPA_COVER);
+  lv_layer_t layer;
+  lv_canvas_init_layer(this->stencil_canvas_, &layer);
+  lv_draw_label_dsc_t dsc;
+  lv_draw_label_dsc_init(&dsc);
+  dsc.font = font;
+  dsc.color = lv_color_white();
+  dsc.align = LV_TEXT_ALIGN_CENTER;
+  dsc.text = text.c_str();
+  lv_area_t area = {0, 0, w - 1, h - 1};
+  lv_draw_label(&layer, &dsc, &area);
+  lv_canvas_finish_layer(this->stencil_canvas_, &layer);
+  // only the part that has anything in it
+  int x1 = w, y1 = h, x2 = -1, y2 = -1;
+  auto cover = [&](int x, int y) -> int {  // green has the most steps, 0-63
+    return (((const uint16_t *) (buf->data + y * buf->header.stride))[x] >> 5 & 0x3F) * 32 / 63;
+  };
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      if (cover(x, y) == 0)
+        continue;
+      x1 = std::min(x1, x);
+      x2 = std::max(x2, x);
+      y1 = std::min(y1, y);
+      y2 = std::max(y2, y);
+    }
+  }
+  if (x2 >= 0)
+    out.cover = (uint8_t *) ps_alloc((x2 - x1 + 1) * (y2 - y1 + 1));
+  if (out.cover != nullptr) {
+    // from the text's middle, as the painter is given that
+    out.x = x1 - w / 2;
+    out.y = y1 - h / 2;
+    out.w = x2 - x1 + 1;
+    out.h = y2 - y1 + 1;
+    for (int y = 0; y < out.h; y++)
+      for (int x = 0; x < out.w; x++)
+        out.cover[y * out.w + x] = cover(x1 + x, y1 + y);
+  }
+  lv_canvas_set_draw_buf(this->stencil_canvas_, nullptr);
+  lv_draw_buf_destroy(buf);
+  return &out;
+}
+
+// a text with its middle at x, y from the middle of the screen
+void OrbitRemote::put_(const std::string &text, const lv_font_t *font, int width, int x, int y, uint32_t colour,
+                       uint8_t opacity) {
+  this->painter_.stencil(this->stencil_(text, font, width), 180 + x, 180 + y, colour, opacity);
+}
+
+// the painter's shapes are complete: have the parts redrawn that look different now
+void OrbitRemote::paint_() {
+  RingPainter::Box box[RingPainter::MAX_BOXES];
+  int n = this->painter_.commit(box);
+  for (int i = 0; i < n; i++) {
+    lv_area_t a = {box[i].x1, box[i].y1, box[i].x2, box[i].y2};
+    lv_obj_invalidate_area(this->canvas_, &a);
+  }
 }
 
 float OrbitRemote::anim_offset_() const { return this->anim_off_; }
@@ -1612,6 +1759,15 @@ void OrbitRemote::loop() {
   if (!this->built_)
     return;
   this->glide_();
+  // in use: the main loop runs without its usual 16 ms pauses, so a click is on screen as soon as possible
+  bool fast = this->last_used_ != 0 && millis() - this->last_used_ < 1000;
+  if (fast != this->fast_on_) {
+    this->fast_on_ = fast;
+    if (fast)
+      this->fast_.start();
+    else
+      this->fast_.stop();
+  }
   // the clock on the home screen: redraw when the minute changes
   if (this->clock_ != nullptr && this->screen_ == HOME) {
     ESPTime t = this->clock_->now();
@@ -1646,17 +1802,25 @@ void OrbitRemote::render_() {
   bool adj = this->screen_ == ADJUST && !this->rooms_.empty();
   show(this->browse_, !adj);
   show(this->adjust_, adj);
-  bool cool = this->cooling_(LIGHT) && this->screen_ != PIN;
-  show(this->cool_arc_, cool);
-  if (cool)
-    lv_arc_set_value(this->cool_arc_, (int) ((this->cool_until_ - millis()) * 1000 / COOL_MS));
-  this->pin_fonts_(this->screen_ == PIN);
+  show(this->pin_row_, this->screen_ == PIN);
+  // brightness and temperature texts add up: start over now and then
+  if (this->stencils_.size() > 250) {
+    this->painter_.forget();
+    for (auto &t : this->stencils_)
+      free(t.second.cover);
+    this->stencils_.clear();
+  }
   if (this->screen_ == PIN)
     this->render_pin_();
   else if (adj)
     this->render_adjust_();
   else
     this->render_browse_();
+  // the cooldown: a thin ring at the edge that runs out
+  if (this->screen_ != PIN && this->cooling_(LIGHT))
+    this->painter_.wedge(0, 360.0f * (this->cool_until_ - millis()) / COOL_MS, 173, 179, KIND_COLOUR[LIGHT]);
+  this->paint_();
+  this->expect_();
 }
 
 void OrbitRemote::span_(int i, int n, float sel_w, float &a0, float &a1) const {
@@ -1665,42 +1829,26 @@ void OrbitRemote::span_(int i, int n, float sel_w, float &a0, float &a1) const {
     a1 = 180;
     return;
   }
-  // LVGL draws arcs at whole degrees: each edge is rounded once, and the whole ring moves by whole degrees
-  // while it glides, so the slices keep their shape and never overlap
-  float off = roundf(this->anim_offset_());
+  float off = this->anim_offset_();
   int k = ((i - this->sel_) % n + n) % n;
   float other = (360 - sel_w) / (n - 1);
   float b0 = k == 0 ? -sel_w / 2 : sel_w / 2 + (k - 1) * other;
   float b1 = k == 0 ? sel_w / 2 : b0 + other;
-  a0 = roundf(b0) + off;
-  a1 = roundf(b1) + off;
+  a0 = b0 + off;
+  a1 = b1 + off;
 }
 
 // the code screen borrows the ring's labels, with bigger digits
-void OrbitRemote::pin_fonts_(bool pin) {
-  if (pin == this->pin_shown_)
-    return;
-  this->pin_shown_ = pin;
-  for (int i = 0; i < 10; i++)
-    lv_obj_set_style_text_font(this->name_[i], pin ? this->f_title_ : this->f_small_, 0);
-  lv_obj_set_style_text_font(this->sel_name_, pin ? this->f_title_ : this->f_name_, 0);
-  show(this->pin_row_, pin);
-}
-
 void OrbitRemote::render_pin_() {
   const int n = 10, r0 = 76, r1 = 168;
   const float sel_w = 64, mid = (r0 + r1) / 2.0f;
   this->sel_w_ = sel_w;
-  for (int i = 0; i < MAX_SLICES; i++) {
-    show(this->slice_[i], false);
-    show(this->band_[i], false);
-    show(this->level_[i], false);
-    show(this->icon_[i], false);
-    for (int d = 0; d < 3; d++)
-      show(this->dot_[i][d], false);
-    show(this->name_[i], false);
-  }
+  this->painter_.begin(BG);
+  this->painter_.ring(0, 69, HUB);
+  this->painter_.ring(69, 70, HUB_EDGE);
   bool wait = still(this->pin_until_);
+  float sel_a0 = 0, sel_a1 = 0;
+  uint32_t sel_fill = WEDGE;
   char b[24];
   for (int i = 0; i < n; i++) {
     float a0, a1;
@@ -1709,35 +1857,32 @@ void OrbitRemote::render_pin_() {
     uint32_t fill = mixw(FLOOR_HUES[5], wait ? 0.12f : is_sel ? 0.5f : (i % 2 ? 0.28f : 0.2f));
     snprintf(b, sizeof(b), "%d", i);
     if (is_sel) {
-      set_wedge(this->sel_slice_, a0, a1 - 1, r0, r1, fill);
-      set_wedge(this->outline_, a0 - 1, a1, r0 - 2, r1 + 2, wait ? DIM : TEXT);
-      lv_label_set_text(this->sel_name_, b);
-      lv_obj_set_style_text_color(this->sel_name_, lv_color_hex(wait ? DIM : TEXT), 0);
-      lv_obj_align(this->sel_name_, LV_ALIGN_CENTER, 0, (int) -mid);
+      sel_a0 = a0;
+      sel_a1 = a1;
+      sel_fill = fill;
+      this->put_(b, this->f_title_, NAME_W, 0, (int) -mid, wait ? DIM : TEXT);
       continue;
     }
     float c = (a0 + a1) / 2;
-    set_wedge(this->slice_[i], a0, a1 - 1, r0, r1, fill);
-    lv_label_set_text(this->name_[i], b);
-    lv_obj_set_style_text_color(this->name_[i], lv_color_hex(wait ? DIM : TEXT), 0);
-    lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, mid), py(c, mid));
-    show(this->name_[i], true);
+    this->painter_.wedge(a0, a1 - 1, r0, r1, fill);
+    this->put_(b, this->f_title_, NAME_W, px(c, mid), py(c, mid), wait ? DIM : TEXT, NAME_OPACITY);
   }
-  show(this->sel_name_, true);
-  show(this->sel_sub_, false);
+  this->painter_.wedge(sel_a0 - 1, sel_a1, r0 - 2, r1 + 2, wait ? DIM : TEXT);
+  this->painter_.wedge(sel_a0, sel_a1 - 1, r0, r1, sel_fill);
+  this->put_(I_POINTER, this->f_icons_, NAME_W, 0, POINTER_Y, TEXT);
   show(this->hub_temp_, false);
   show(this->hub_dot_, false);
   show(this->hub_batt_, false);
-  lv_label_set_text(this->hub_name_, "Locked");
-  lv_obj_set_style_text_font(this->hub_name_, this->f_title_, 0);
+  set_text(this->hub_name_, "Locked");
+  set_font(this->hub_name_, this->f_title_);
   if (wait)
     snprintf(b, sizeof(b), "Wait %d s", seconds_left(this->pin_until_));
   else
     snprintf(b, sizeof(b), "%s", this->pin_bad_ ? "Wrong code" : "Enter code");
-  lv_label_set_text(this->hub_sub_, b);
+  set_text(this->hub_sub_, b);
   for (int d = 0; d < 3; d++)
-    lv_obj_set_style_bg_opa(this->pin_dot_[d], d < (int) this->pin_.size() ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-  lv_label_set_text(this->hub_foot_, "‹ back");
+    set_bg_opa(this->pin_dot_[d], d < (int) this->pin_.size() ? LV_OPA_COVER : LV_OPA_TRANSP);
+  set_text(this->hub_foot_, "‹ back");
 }
 
 void OrbitRemote::render_browse_() {
@@ -1751,16 +1896,17 @@ void OrbitRemote::render_browse_() {
   int r0 = 76, r1 = home ? 160 : 168;
   float mid = (r0 + r1) / 2.0f, gap = n > 1 ? 1.0f : 0;
   uint32_t sel_fill = WEDGE;
+  float sel_a0 = 0, sel_a1 = 0;
 
-  for (int i = 0; i < MAX_SLICES; i++) {
-    show(this->slice_[i], false);
-    show(this->band_[i], false);
-    show(this->level_[i], false);
-    show(this->icon_[i], false);
-    for (int d = 0; d < 3; d++)
-      show(this->dot_[i][d], false);
-    show(this->name_[i], false);
-  }
+  this->painter_.begin(BG);
+  this->painter_.ring(0, 69, HUB);
+  this->painter_.ring(69, 70, HUB_EDGE);
+  // these lie above the slices, so they are added after them
+  struct Level {
+    float a0, a1;
+    uint32_t colour;
+  };
+  std::vector<Level> levels;
   for (int i = 0; i < n; i++) {
     float a0, a1;
     this->span_(i, n, sel_w, a0, a1);
@@ -1780,11 +1926,10 @@ void OrbitRemote::render_browse_() {
     if (is_sel)
       sel_fill = fill;
     if (is_sel) {
-      set_wedge(this->sel_slice_, a0, a1 - gap, r0, r1, fill);
-      if (n > 1)
-        set_wedge(this->outline_, a0 - gap, a1, r0 - 2, r1 + 2, TEXT);
+      sel_a0 = a0;
+      sel_a1 = a1;
     } else {
-      set_wedge(this->slice_[i], a0, a1 - gap, r0, r1, fill);
+      this->painter_.wedge(a0, a1 - gap, r0, r1, fill);
     }
     int it = home ? -1 : this->slot_item_(i);
     const Item *thing = it >= 0 ? &this->items_[it] : nullptr;
@@ -1794,26 +1939,18 @@ void OrbitRemote::render_browse_() {
     if (!home && !is_sel && other >= 16) {
       // the icon: lit in its kind's colour when on, grey when off
       bool group = thing != nullptr && !thing->members.empty();
-      lv_label_set_text(this->icon_[i], group ? ICON[ALL_LIGHTS] : ICON[kind]);
-      lv_obj_set_style_text_color(this->icon_[i], lv_color_hex(active ? kc : 0x4A5665), 0);
-      lv_obj_align(this->icon_[i], LV_ALIGN_CENTER, px(c, mid + 4), py(c, mid + 4));
-      show(this->icon_[i], true);
+      this->put_(group ? ICON[ALL_LIGHTS] : ICON[kind], this->f_icons_, NAME_W, px(c, mid + 4), py(c, mid + 4),
+                 active ? kc : 0x4A5665);
       // a group: how many of its lights are on, under the icon
-      if (group && other >= 24) {
+      if (group && other >= 24 && !this->locked_(kind)) {
         char g[12];
         snprintf(g, sizeof(g), "%d/%u", this->members_on_(it), (unsigned) thing->members.size());
-        lv_label_set_text(this->name_[i], g);
-        lv_obj_set_style_text_color(this->name_[i], lv_color_hex(active ? MUTED : 0x4A5665), 0);
-        lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, mid - 22), py(c, mid - 22));
-        show(this->name_[i], true);
+        this->put_(g, this->f_small_, NAME_W, px(c, mid - 22), py(c, mid - 22), active ? MUTED : 0x4A5665,
+                   NAME_OPACITY);
       }
       // locked: a padlock there instead
-      if (this->locked_(kind)) {
-        lv_label_set_text(this->name_[i], PADLOCK);
-        lv_obj_set_style_text_color(this->name_[i], lv_color_hex(MUTED), 0);
-        lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, mid - 22), py(c, mid - 22));
-        show(this->name_[i], true);
-      }
+      if (this->locked_(kind))
+        this->put_(PADLOCK, this->f_small_, NAME_W, px(c, mid - 22), py(c, mid - 22), MUTED, NAME_OPACITY);
     }
     if (thing != nullptr) {
       // along the rim: how bright, how far open, how loud, how far the valve is open
@@ -1830,15 +1967,12 @@ void OrbitRemote::render_browse_() {
       frac = std::max(0.0f, std::min(1.0f, frac));
       float w = (a1 - gap - a0) * frac;
       if (w >= 1 && thing->available)
-        set_wedge(this->level_[i], a0, roundf(a0 + w), r1 - 7, r1, mixc(lc, fill, is_sel ? 1.0f : 0.8f));
+        levels.push_back({a0, a0 + w, mixc(lc, fill, is_sel ? 1.0f : 0.8f)});
     }
-    if (home && !is_sel) {
+    if (home && !is_sel && other >= 12) {
       // the name, level, in the middle of the slice (rotated text costs a third of every frame)
       float rl = mid - 6;
-      lv_label_set_text(this->name_[i], this->rooms_[i].name.c_str());
-      lv_obj_set_style_text_color(this->name_[i], lv_color_hex(on_col(fill)), 0);
-      lv_obj_align(this->name_[i], LV_ALIGN_CENTER, px(c, rl), py(c, rl));
-      show(this->name_[i], other >= 12);
+      this->put_(this->rooms_[i].name, this->f_small_, NAME_W, px(c, rl), py(c, rl), on_col(fill), NAME_OPACITY);
     }
     if (home) {
       // what is going on in the room: lights on, music playing, heating on; side by side near the rim
@@ -1849,79 +1983,74 @@ void OrbitRemote::render_browse_() {
         if (!act[d])
           continue;
         float off = (k++ - (count - 1) / 2.0f) * 10;  // across the slice
-        int x = px(c, rd) + (int) lroundf(off * cosf(rad(c))), y = py(c, rd) + (int) lroundf(off * sinf(rad(c)));
-        lv_obj_align(this->dot_[i][d], LV_ALIGN_CENTER, x, y);
-        show(this->dot_[i][d], true);
+        float x = 180 + rd * sinf(rad(c)) + off * cosf(rad(c)), y = 180 - rd * cosf(rad(c)) + off * sinf(rad(c));
+        this->painter_.disc(x, y, 4, BG);
+        this->painter_.disc(x, y, 3, KIND_COLOUR[d == 0 ? LIGHT : d == 1 ? SPEAKER : HEAT]);
       }
     }
     if (home) {
       int f = this->rooms_[i].floor;
       bool pf = this->rooms_[(i - 1 + n) % n].floor != f, nf = this->rooms_[(i + 1) % n].floor != f;
-      set_wedge(this->band_[i], a0 + (pf ? 1 : 0), a1 - (nf ? 2 : 0), 164, 171,
-                mixw(this->floors_[f].hue, 0.9f));
+      this->painter_.wedge(a0 + (pf ? 1 : 0), a1 - (nf ? 2 : 0), 164, 171, mixw(this->floors_[f].hue, 0.9f));
     }
   }
-  if (n <= 1)
-    show(this->outline_, false);
-  if (n == 0)
-    show(this->sel_slice_, false);
+  // the selected slice and its outline above the others, so no neighbour covers the outline
+  if (n > 1)
+    this->painter_.wedge(sel_a0 - gap, sel_a1, r0 - 2, r1 + 2, TEXT);
+  if (n > 0)
+    this->painter_.wedge(sel_a0, sel_a1 - gap, r0, r1, sel_fill);
+  for (const Level &l : levels)
+    this->painter_.wedge(l.a0, l.a1, r1 - 7, r1, l.colour);
 
   // the selected slice's name and state, under the pointer
-  show(this->sel_name_, n > 0);
-  show(this->sel_sub_, n > 0);
   if (n > 0) {
     std::string name = home ? this->rooms_[this->sel_].name : this->slot_name_(this->sel_);
     std::string sub = home ? this->room_sub_(this->sel_) : this->slot_sub_(this->sel_);
     if (!home && this->locked_(this->slot_kind_(this->sel_)))
       sub = std::string(PADLOCK) + " " + sub;
-    lv_label_set_text(this->sel_name_, name.c_str());
-    lv_label_set_text(this->sel_sub_, sub.c_str());
     uint32_t tc = on_col(sel_fill);
-    lv_obj_set_style_text_color(this->sel_name_, lv_color_hex(tc), 0);
-    lv_obj_set_style_text_color(this->sel_sub_, lv_color_hex(tc), 0);
-    lv_obj_align(this->sel_name_, LV_ALIGN_CENTER, 0, (int) -(mid + 10));
-    lv_obj_align(this->sel_sub_, LV_ALIGN_CENTER, 0, (int) -(mid - 12));
+    this->put_(name, this->f_name_, 150, 0, (int) -(mid + 10), tc);
+    this->put_(sub, this->f_small_, 150, 0, (int) -(mid - 12), tc);
   }
+  this->put_(I_POINTER, this->f_icons_, NAME_W, 0, POINTER_Y, TEXT);
 
   // the hub
   char b[48];
   std::string name;
-  show(this->hub_temp_, false);
+  bool temp = false, batt = false;
   show(this->hub_dot_, false);
-  show(this->hub_batt_, false);
   if (this->rooms_.empty()) {
     name = "Home";
-    lv_label_set_text(this->hub_sub_, "No rooms yet");
-    lv_label_set_text(this->hub_foot_, "");
+    set_text(this->hub_sub_, "No rooms yet");
+    set_text(this->hub_foot_, "");
   } else if (home) {
     // the time, the date, the knob's battery and the temperature outside
     ESPTime t = this->clock_ != nullptr ? this->clock_->now() : ESPTime{};
     if (t.is_valid()) {
       name = t.strftime("%H:%M");
-      lv_label_set_text(this->hub_sub_, t.strftime("%a %d %b").c_str());
+      set_text(this->hub_sub_, t.strftime("%a %d %b").c_str());
     } else {
       name = "--:--";
-      lv_label_set_text(this->hub_sub_, "");
+      set_text(this->hub_sub_, "");
     }
     if (!std::isnan(this->outside_))
       snprintf(b, sizeof(b), "%.1f°", this->outside_);
     else
       b[0] = 0;
-    lv_label_set_text(this->hub_foot_, b);
+    set_text(this->hub_foot_, b);
     // the knob's battery, below; red when it needs charging
-    bool batt = this->battery_ != nullptr && this->battery_->has_state() && !std::isnan(this->battery_->state);
-    show(this->hub_batt_, batt);
+    batt = this->battery_ != nullptr && this->battery_->has_state() && !std::isnan(this->battery_->state);
     if (batt) {
       snprintf(b, sizeof(b), "%.0f %%", this->battery_->state);
-      lv_label_set_text(this->hub_batt_, b);
-      lv_obj_set_style_text_color(this->hub_batt_, lv_color_hex(this->battery_->state < 10 ? 0xFF4D4D : DIM), 0);
+      set_text(this->hub_batt_, b);
+      set_text_colour(this->hub_batt_, this->battery_->state < 10 ? 0xFF4D4D : DIM);
     }
   } else if (this->group_ >= 0) {
     const Item &g = this->items_[this->group_];
     name = g.name;
     snprintf(b, sizeof(b), "%d of %u on", this->members_on_(this->group_), (unsigned) g.members.size());
-    lv_label_set_text(this->hub_sub_, b);
-    lv_label_set_text(this->hub_foot_, "‹ back");
+    set_text(this->hub_sub_, b);
+    set_text(this->hub_foot_, "‹ back");
   } else {
     const Room &r = this->rooms_[this->room_];
     name = r.name;
@@ -1930,25 +2059,27 @@ void OrbitRemote::render_browse_() {
       snprintf(b, sizeof(b), "%d %s", on, on == 1 ? "light" : "lights");
     else
       snprintf(b, sizeof(b), "Lights off");
-    lv_label_set_text(this->hub_sub_, b);
+    set_text(this->hub_sub_, b);
     if (r.heat >= 0 && !std::isnan(this->items_[r.heat].cur)) {
       const Item &h = this->items_[r.heat];
       uint32_t bg = temp_col(h.cur - h.target);
       snprintf(b, sizeof(b), "%.1f°", h.cur);
-      lv_label_set_text(this->hub_temp_, b);
-      lv_obj_set_style_bg_color(this->hub_temp_, lv_color_hex(bg), 0);
-      lv_obj_set_style_text_color(this->hub_temp_, lv_color_hex(on_col(bg)), 0);
-      show(this->hub_temp_, true);
+      set_text(this->hub_temp_, b);
+      set_bg_colour(this->hub_temp_, bg);
+      set_text_colour(this->hub_temp_, on_col(bg));
+      temp = true;
     }
-    lv_label_set_text(this->hub_foot_, "‹ back");
+    set_text(this->hub_foot_, "‹ back");
   }
+  show(this->hub_temp_, temp);
+  show(this->hub_batt_, batt);
   if (!home && this->cooling_(LIGHT)) {
     snprintf(b, sizeof(b), "Wait %d s", seconds_left(this->cool_until_));
-    lv_label_set_text(this->hub_sub_, b);
+    set_text(this->hub_sub_, b);
   }
-  lv_label_set_text(this->hub_name_, name.c_str());
-  lv_obj_set_style_text_font(this->hub_name_, home && !this->rooms_.empty() ? this->f_clock_
-                                              : name.size() > 10 ? this->f_name_ : this->f_title_, 0);
+  set_text(this->hub_name_, name.c_str());
+  set_font(this->hub_name_, home && !this->rooms_.empty() ? this->f_clock_
+                                              : name.size() > 10 ? this->f_name_ : this->f_title_);
 }
 
 void OrbitRemote::render_adjust_() {
@@ -1968,48 +2099,54 @@ void OrbitRemote::render_adjust_() {
 
   float lo = this->vmin_(), hi = this->vmax_(), v = this->adj_;
   float frac = hi > lo ? std::max(0.0f, std::min(1.0f, (v - lo) / (hi - lo))) : 0;
-  lv_arc_set_value(this->track_, (int) lroundf(frac * 1000));
+  float at_v = -135 + 270 * frac;  // where on the arc the value is
+  this->painter_.begin(BG);
+  this->painter_.ring(0, 87, HUB);
+  this->painter_.ring(87, 88, HUB_EDGE);
 
   // the arc: a plain track with a fill, or the colours to choose from
   bool coloured = page == P_CT || page == P_HUE;
-  for (int s = 0; s < SEGMENTS; s++) {
-    if (!coloured) {
-      show(this->seg_[s], false);
-      continue;
-    }
-    float f = s / (float) (SEGMENTS - 1);
-    uint32_t c = page == P_CT ? ct_col(f) : hue_col((int) (f * 360));
-    set_wedge(this->seg_[s], -135 + s * 10.0f, -125 + s * 10.0f + 0.4f, 142, 158, c);
-  }
   bool scene = page == P_SCENE;
-  show(this->track_, !scene);
+  auto dot = [this](float a, float r, uint32_t c) {
+    this->painter_.disc(180 + 150 * sinf(rad(a)), 180 - 150 * cosf(rad(a)), r, c);
+  };
+  // dimmed while the value waits to be sent
+  uint32_t fill = this->pending_ ? mixc(kc, BG, 0.45f) : kc;
+  if (coloured) {
+    for (int s = 0; s < SEGMENTS; s++) {
+      float f = s / (float) (SEGMENTS - 1);
+      uint32_t c = page == P_CT ? ct_col(f) : hue_col((int) (f * 360));
+      this->painter_.wedge(-135 + s * 10.0f, -125 + s * 10.0f + 0.4f, 142, 158, c);
+    }
+  } else if (!scene) {
+    this->painter_.wedge(-135, 135, 142, 158, TRACK);
+    this->painter_.wedge(-135, at_v, 142, 158, fill);
+    dot(-135, 8, frac > 0.002f ? fill : TRACK);  // the arc's round ends
+    dot(135, 8, TRACK);
+  }
+  if (!scene) {
+    dot(at_v, 11, this->pending_ ? DIM : BG);
+    dot(at_v, 8, TEXT);
+  }
   for (int n = 0; n < 3; n++)
     show(this->slot_num_[n], scene);
   show(this->vrow_, !scene);
   show(this->prev_box_, scene);
   show(this->adj_date_, scene);
-  lv_obj_set_style_arc_opa(this->track_, coloured ? LV_OPA_TRANSP : LV_OPA_COVER, LV_PART_MAIN);
-  lv_obj_set_style_arc_opa(this->track_, coloured ? LV_OPA_TRANSP : LV_OPA_COVER, LV_PART_INDICATOR);
-  // dimmed while the value waits to be sent
-  lv_obj_set_style_arc_color(this->track_, lv_color_hex(this->pending_ ? mixc(kc, BG, 0.45f) : kc),
-                             LV_PART_INDICATOR);
-  lv_obj_set_style_border_color(this->track_, lv_color_hex(this->pending_ ? DIM : BG), LV_PART_KNOB);
-
   bool heat = k == HEAT;
   bool now_known = heat && !std::isnan(it->cur);
-  show(this->now_bg_, now_known);
-  show(this->now_, now_known);
   uint32_t tc = heat ? temp_col(it->cur - it->target) : 0;
   if (now_known) {
     float fa = -135 + 270 * std::max(0.0f, std::min(1.0f, (it->cur - lo) / (hi - lo)));
-    set_wedge(this->now_bg_, fa - 1.6f, fa + 1.6f, 134, 166, BG);
-    set_wedge(this->now_, fa - 0.8f, fa + 0.8f, 136, 164, tc);
+    // a mark across the arc where the room's temperature is, edged in the background
+    this->painter_.mark(fa, 1.6f, 134, 166, BG);
+    this->painter_.mark(fa, 0.8f, 136, 164, tc);
   }
 
   bool locked = this->locked_(k);
-  lv_label_set_text(this->page_label_, locked ? (std::string(PADLOCK) + " " + PAGE_NAME[page]).c_str() : PAGE_NAME[page]);
+  set_text(this->page_label_, locked ? (std::string(PADLOCK) + " " + PAGE_NAME[page]).c_str() : PAGE_NAME[page]);
   // without page dots: lower, clear of the arc
-  lv_obj_align(this->page_label_, LV_ALIGN_TOP_MID, 0, pages.size() > 1 ? 46 : 60);
+  place(this->page_label_, LV_ALIGN_TOP_MID, 0, pages.size() > 1 ? 46 : 60);
   show(this->dots_, pages.size() > 1);
   for (int d = 0; d < 4; d++) {
     show(this->dot_page_[d], d < (int) pages.size());
@@ -2018,35 +2155,34 @@ void OrbitRemote::render_adjust_() {
     uint32_t c = d == this->page_ ? TEXT : 0x4A5665;
     // the scenes' dot is a ring, so it is clear the light opens one page in
     bool ring = pages[d] == P_SCENE;
-    lv_obj_set_style_bg_color(this->dot_page_[d], lv_color_hex(c), 0);
-    lv_obj_set_style_bg_opa(this->dot_page_[d], ring ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(this->dot_page_[d], lv_color_hex(c), 0);
-    lv_obj_set_style_border_width(this->dot_page_[d], ring ? 2 : 0, 0);
+    set_bg_colour(this->dot_page_[d], c);
+    set_bg_opa(this->dot_page_[d], ring ? LV_OPA_TRANSP : LV_OPA_COVER);
+    set_border(this->dot_page_[d], c, ring ? 2 : 0);
   }
 
   std::string back = "‹ " + (this->group_ >= 0 ? this->items_[this->group_].name : this->rooms_[this->room_].name);
-  lv_label_set_text(this->back_line_, back.c_str());
-  lv_label_set_text(this->adj_name_, this->slot_name_(this->slot_).c_str());
+  set_text(this->back_line_, back.c_str());
+  set_text(this->adj_name_, this->slot_name_(this->slot_).c_str());
 
   char b[64];
   uint32_t value_col = TEXT;
   if (heat) {
     snprintf(b, sizeof(b), "%.1f", v);
-    lv_label_set_text(this->adj_unit_, "°C");
+    set_text(this->adj_unit_, "°C");
   } else if (page == P_CT) {
     snprintf(b, sizeof(b), "%d", (int) v);
-    lv_label_set_text(this->adj_unit_, "K");
+    set_text(this->adj_unit_, "K");
   } else if (page == P_HUE) {
     snprintf(b, sizeof(b), "%d", (int) v);
-    lv_label_set_text(this->adj_unit_, "°");
+    set_text(this->adj_unit_, "°");
     value_col = hue_col((int) v);
   } else {
     snprintf(b, sizeof(b), "%d", (int) v);
-    lv_label_set_text(this->adj_unit_, "%");
+    set_text(this->adj_unit_, "%");
   }
-  lv_label_set_text(this->adj_value_, b);
-  lv_obj_set_style_text_color(this->adj_value_, lv_color_hex(value_col), 0);
-  lv_obj_set_style_text_color(this->adj_unit_, lv_color_hex(value_col), 0);
+  set_text(this->adj_value_, b);
+  set_text_colour(this->adj_value_, value_col);
+  set_text_colour(this->adj_unit_, value_col);
 
   std::string sub;
   if (k == ALL_LIGHTS) {
@@ -2079,13 +2215,15 @@ void OrbitRemote::render_adjust_() {
     snprintf(b, sizeof(b), "Wait %d s", seconds_left(this->cool_until_));
     sub = b;
   }
-  lv_label_set_text(this->adj_sub_, sub.c_str());
+  set_text(this->adj_sub_, sub.c_str());
   bool pill = heat && !sub.empty() && it->available;
-  lv_obj_set_style_bg_opa(this->adj_sub_, pill ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-  lv_obj_set_style_bg_color(this->adj_sub_, lv_color_hex(tc), 0);
-  lv_obj_set_style_text_color(this->adj_sub_, lv_color_hex(pill ? on_col(tc) : MUTED), 0);
-  lv_obj_set_style_pad_hor(this->adj_sub_, pill ? 10 : 0, 0);
-  lv_obj_set_style_pad_ver(this->adj_sub_, pill ? 2 : 0, 0);
+  set_bg_opa(this->adj_sub_, pill ? LV_OPA_COVER : LV_OPA_TRANSP);
+  set_bg_colour(this->adj_sub_, tc);
+  set_text_colour(this->adj_sub_, pill ? on_col(tc) : MUTED);
+  if (lv_obj_get_style_pad_left(this->adj_sub_, LV_PART_MAIN) != (pill ? 10 : 0)) {
+    lv_obj_set_style_pad_hor(this->adj_sub_, pill ? 10 : 0, 0);
+    lv_obj_set_style_pad_ver(this->adj_sub_, pill ? 2 : 0, 0);
+  }
 
   // buttons in the gap at the bottom of the arc
   struct B {
@@ -2115,26 +2253,27 @@ void OrbitRemote::render_adjust_() {
     const B &bt = btns[bi];
     float r = btns.size() == 1 ? 136 : 134;
     this->btn_action_[bi] = bt.action;
-    lv_obj_align(this->btn_[bi], LV_ALIGN_CENTER, px(at[bi], r), py(at[bi], r));
-    lv_obj_set_style_bg_color(this->btn_[bi], lv_color_hex(bt.on ? kc : BTN), 0);
-    lv_label_set_text(this->btn_icon_[bi], bt.action == A_PLAY && bt.on ? I_PAUSE : ACTION_ICON[bt.action]);
+    place(this->btn_[bi], LV_ALIGN_CENTER, px(at[bi], r), py(at[bi], r));
+    set_bg_colour(this->btn_[bi], bt.on ? kc : BTN);
+    set_text(this->btn_icon_[bi], bt.action == A_PLAY && bt.on ? I_PAUSE : ACTION_ICON[bt.action]);
     bool off = locked && bt.action != A_MEMBERS;
-    lv_obj_set_style_text_color(this->btn_icon_[bi], lv_color_hex(bt.on ? BG : off ? 0x4A5665 : TEXT), 0);
+    set_text_colour(this->btn_icon_[bi], bt.on ? BG : off ? 0x4A5665 : TEXT);
   }
   if (scene && !this->scenes_[this->scene_sel_].set)
-    lv_obj_set_style_text_color(this->btn_icon_[0], lv_color_hex(0x4A5665), 0);  // nothing to restore
+    set_text_colour(this->btn_icon_[0], 0x4A5665);  // nothing to restore
 
   // heating: the valve
   bool valve = heat && it->valve >= 0;
   show(this->pill_, valve);
   if (valve) {
     int pct = std::max(0, std::min(100, it->valve));
-    lv_obj_set_width(this->pill_bar_, 128 * pct / 100);
+    if (lv_obj_get_style_width(this->pill_bar_, LV_PART_MAIN) != 128 * pct / 100)
+      lv_obj_set_width(this->pill_bar_, 128 * pct / 100);
     show(this->pill_bar_, pct > 0);
     snprintf(b, sizeof(b), "Valve %d %%", pct);
-    lv_label_set_text(this->pill_text_, b);
-    lv_obj_set_style_border_color(this->pill_, lv_color_hex(pct > 0 ? kc : 0x1C242E), 0);
-    lv_obj_set_style_text_color(this->pill_text_, lv_color_hex(pct > 0 ? TEXT : MUTED), 0);
+    set_text(this->pill_text_, b);
+    set_border(this->pill_, pct > 0 ? kc : 0x1C242E, 1);
+    set_text_colour(this->pill_text_, pct > 0 ? TEXT : MUTED);
   }
 }
 
@@ -2456,23 +2595,26 @@ void OrbitRemote::render_scene_(std::string &sub) {
     bool sel = s == this->scene_sel_;
     float a0 = -135 + s * 90 + 3, w = 84;
     int bands = sc.set ? std::min<int>(sc.lights.size(), 9) : 1;
-    for (int k = 0; k < 9; k++) {
-      lv_obj_t *seg = this->seg_[s * 9 + k];
-      if (k >= bands) {
-        show(seg, false);
-        continue;
-      }
+    for (int k = 0; k < bands; k++) {
       uint32_t c = sc.set ? scene_col(sc.lights[k * sc.lights.size() / bands]) : (sel ? 0x2A3646 : TRACK);
       if (!sel)
         c = mixc(c, BG, 0.5f);
-      set_wedge(seg, a0 + w * k / bands, a0 + w * (k + 1) / bands, sel ? 138 : 143, sel ? 162 : 157, c);
+      this->painter_.wedge(a0 + w * k / bands, a0 + w * (k + 1) / bands, sel ? 138 : 143, sel ? 162 : 157, c);
     }
-    lv_obj_set_style_text_color(this->slot_num_[s], lv_color_hex(sel ? TEXT : 0x4A5665), 0);
+    set_text_colour(this->slot_num_[s], sel ? TEXT : 0x4A5665);
   }
   // the centre: the chosen slot, a piece per light
   const Scene &sc = this->scenes_[this->scene_sel_];
   int m = sc.set ? std::min<int>(sc.lights.size(), MAX_PREV) : 0;
-  for (int k = 0; k < MAX_PREV; k++) {
+  // these few are still LVGL's arcs, so they are only touched when the slot looks different
+  std::vector<uint32_t> prev;
+  for (int k = 0; k < m; k++)
+    prev.push_back(scene_col(sc.lights[k * sc.lights.size() / m]));
+  if (m == 0)
+    prev.push_back(0xFFFFFFFF);
+  bool prev_new = prev != this->prev_shown_;
+  this->prev_shown_ = prev;
+  for (int k = 0; k < MAX_PREV && prev_new; k++) {
     if (k >= std::max(m, 1)) {
       show(this->prev_[k], false);
       continue;
@@ -2483,11 +2625,11 @@ void OrbitRemote::render_scene_(std::string &sub) {
     }
     float gap = m > 1 ? 3 : 0;
     float a0 = -180 + 360.0f * k / m, a1 = -180 + 360.0f * (k + 1) / m;
-    set_wedge(this->prev_[k], a0 + gap / 2, a1 - gap / 2, 16, 29, scene_col(sc.lights[k * sc.lights.size() / m]));
+    set_wedge(this->prev_[k], a0 + gap / 2, a1 - gap / 2, 16, 29, prev[k]);
   }
   if (!sc.set) {
     sub = "Empty · tap Save";
-    lv_label_set_text(this->adj_date_, "");
+    set_text(this->adj_date_, "");
   } else {
     int on = 0, sum = 0;
     for (auto &l : sc.lights)
@@ -2510,7 +2652,7 @@ void OrbitRemote::render_scene_(std::string &sub) {
     std::string date = "Saved";
     if (sc.saved > 0)
       date = ESPTime::from_epoch_local(sc.saved).strftime("Saved %d %b");
-    lv_label_set_text(this->adj_date_, date.c_str());
+    set_text(this->adj_date_, date.c_str());
   }
   if (this->confirm_slot_ == this->scene_sel_ && millis() < this->confirm_until_)
     sub = "Tap Save again to replace";

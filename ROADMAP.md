@@ -74,10 +74,13 @@ Ideas for Orbit Remote (Home Ring until 1.7.3), roughly in the order they build 
 
 ### Knob: a smoother ring
 
-The ring on the knob (`knob/esphome`) draws at about 10 frames a second while it turns, which is good enough for now. Almost all of each frame is LVGL drawing the ring's 20–30 arcs, about 2 ms each whatever their size; sending the picture to the screen takes only 12 ms.
+Built, not yet measured on a real knob. It drew about 10 frames a second while turning: LVGL spent about 2 ms on each of the ring's 20–30 arcs, and a click was only felt once the frame was done.
 
-- **Draw the ring ourselves:** work out each pixel's angle and distance from the centre once at start-up; each frame, colour every pixel from a small table of which slice owns which angle, with smoothed edges. LVGL then only draws the text, the centre and the buttons on top. Estimated 35–45 ms a frame, two to two and a half times smoother.
-- Already tried: drawing in small strips in internal RAM is slower (each arc is set up again for every strip); room names written level instead of rotated saved about a third.
+- **The ring is drawn by our own code** (`ring_painter.cpp`): each pixel's angle and distance from the centre are worked out once at start-up, and each frame is coloured from a small table. Its names and icons are drawn once and reused. LVGL only does the centre, the values and the buttons.
+- **Only what changed is redrawn:** 5–15 % of the screen when changing a value.
+- **Vibration runs on its own**, so a click is felt at once even while a frame is being drawn.
+- **To check on the knob:** frame times (in the log at DEBUG), free internal RAM, no visible stripes while turning.
+- **If that is not enough:** draw on the second CPU core.
 
 ### Knob: panels of settings
 

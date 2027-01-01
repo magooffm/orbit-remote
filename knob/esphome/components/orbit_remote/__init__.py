@@ -7,12 +7,13 @@ Turn to choose, tap to open, tap the centre to go back.
 
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import number, sensor, time
+from esphome.components import knob_encoder, number, sensor, time
+from esphome.components.lvgl.defines import add_lv_use
 from esphome.components.lvgl.lv_validation import lv_font
 import esphome.config_validation as cv
 from esphome.const import CONF_ID
 
-DEPENDENCIES = ["lvgl", "api", "json"]
+DEPENDENCIES = ["lvgl", "api", "json", "knob_encoder"]
 
 CONF_FONT_SMALL = "font_small"
 CONF_FONT_TEXT = "font_text"
@@ -26,6 +27,7 @@ CONF_BATTERY = "battery"
 CONF_STEP_NUMBER = "step_number"
 CONF_SEND_DELAY_NUMBER = "send_delay_number"
 CONF_ON_FEEDBACK = "on_feedback"
+CONF_KNOB = "knob"
 
 orbit_remote_ns = cg.esphome_ns.namespace("orbit_remote")
 OrbitRemote = orbit_remote_ns.class_("OrbitRemote", cg.Component)
@@ -47,7 +49,9 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Required(CONF_STEP_NUMBER): cv.use_id(number.Number),
         # how long the knob must rest before a value is sent, in ms
         cv.Required(CONF_SEND_DELAY_NUMBER): cv.use_id(number.Number),
-        # kind: 0 a step, 1 an end stop (or a step that changed nothing), 2 a tap
+        # the knob, so its clicks are felt at once; without it they are felt when they are drawn
+        cv.Optional(CONF_KNOB): cv.use_id(knob_encoder.KnobEncoder),
+        # runs in its own task: only play a vibration in it. kind: 0 a step, 1 an end stop (or a step that changed nothing), 2 a tap
         cv.Optional(CONF_ON_FEEDBACK): automation.validate_automation({}),
     }
 ).extend(cv.COMPONENT_SCHEMA)
@@ -55,6 +59,15 @@ CONFIG_SCHEMA = cv.Schema(
 _CALLBACK_AUTOMATIONS = (
     automation.CallbackAutomation(CONF_ON_FEEDBACK, "add_on_feedback_callback", [(cg.int32, "kind")]),
 )
+
+
+def _uses(config):
+    # what the code uses of LVGL without a widget in the YAML asking for it
+    add_lv_use("ARC", "CANVAS", "LABEL")
+    return config
+
+
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, _uses)
 
 
 async def to_code(config):
@@ -69,6 +82,8 @@ async def to_code(config):
         cg.add(var.set_clock(await cg.get_variable(config[CONF_TIME_ID])))
     if CONF_BATTERY in config:
         cg.add(var.set_battery(await cg.get_variable(config[CONF_BATTERY])))
+    if CONF_KNOB in config:
+        cg.add(var.set_knob(await cg.get_variable(config[CONF_KNOB])))
     cg.add_define("USE_API_HOMEASSISTANT_SERVICES")
     cg.add_define("USE_API_HOMEASSISTANT_STATES")
     await automation.build_callback_automations(var, config, _CALLBACK_AUTOMATIONS)
